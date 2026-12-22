@@ -1,0 +1,6 @@
+add_executable(Starfall WIN32 Main.cpp)
+target_compile_features(Starfall PRIVATE cxx_std_20)
+target_compile_options(Starfall PRIVATE /utf-8 /MP /EHsc)
+target_compile_definitions(Starfall PRIVATE UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN)
+target_link_libraries(Starfall PRIVATE MofuraRuntime MofuraRenderer MofuraImGui d3dcompiler windowscodecs)
+set_target_properties(Starfall PROPERTIES RUNTIME_OUTPUT_DIRECTORY_RELEASE "${CMAKE_SOURCE_DIR}/..")

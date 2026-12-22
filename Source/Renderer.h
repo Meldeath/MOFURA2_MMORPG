@@ -1,0 +1,338 @@
+#pragma once
+#include "Common.h"
+#include "Photograph.h"
+#include <dxgi1_6.h>
+namespace star {
+using namespace Mofura;
+using State = RHIResourceState;
+using Usage = RHITextureUsage;
+struct Surface {
+    unique_ptr<RHITexture> tex;
+    RHITextureView target, srv;
+    void init(D3D12RHI &r, unsigned w, unsigned h, bool depth, bool output = false) {
+        tex = r.CreateTexture({w, h, 1,
+                               depth    ? RHITextureFormat::D32Float
+                               : output ? RHITextureFormat::RGBA8Unorm
+                                        : RHITextureFormat::RGBA16Float,
+                               (depth ? Usage::DepthStencil : Usage::RenderTarget) |
+                                   (output ? Usage::CopySource : Usage::ShaderResource)});
+        check(tex != nullptr, "Buffer allocation");
+        target = depth ? r.CreateDepthStencilView(*tex) : r.CreateRenderTargetView(*tex);
+        if (!output)
+            srv = r.CreateShaderResourceView(*tex);
+        check(target.IsValid() && (output || srv.IsValid()), "Texture views");
+    }
+    void release(D3D12RHI &r) {
+        if (target.IsValid())
+            r.ReleaseTextureView(target);
+        if (srv.IsValid())
+            r.ReleaseTextureView(srv);
+        tex.reset();
+    }
+    D3D12_CPU_DESCRIPTOR_HANDLE cpu() { return {target.CpuHandle}; }
+};
+struct Buffer {
+    unique_ptr<RHIBuffer> buf;
+    ID3D12Resource *res() { return (ID3D12Resource *)buf->GetNativeResource(); }
+    void init(D3D12RHI &r, size_t n, RHIMemoryUsage mem = RHIMemoryUsage::Upload) {
+        buf = r.CreateBuffer({n, RHIBufferUsage::Vertex, mem});
+        check(buf != nullptr, "GPU buffer allocation");
+    }
+    void *map() {
+        void *p = nullptr;
+        hr(res()->Map(0, nullptr, &p));
+        return p;
+    }
+    void unmap() { res()->Unmap(0, nullptr); }
+    D3D12_VERTEX_BUFFER_VIEW view(unsigned stride) {
+        return {res()->GetGPUVirtualAddress(), UINT(buf->GetDesc().Size), stride};
+    }
+};
+struct Frame {
+    unique_ptr<RHICommandList> cmd;
+    Buffer instances, cb;
+};
+struct Renderer {
+    D3D12RHI r;
+    D3D12SwapChainPresenter presenter{r};
+    ComPtr<ID3D12RootSignature> signature;
+    using Pipeline = ComPtr<ID3D12PipelineState>;
+    Pipeline opaque, fx, sky, finish, shadow;
+    Surface depth, hdr, output, sunMap;
+    Buffer geo;
+    Frame frames[3];
+    unsigned w = 0, h = 0, index = 0;
+    bool gui = false, photoSaved = false;
+    static constexpr unsigned maxInstances = 100000;
+    ~Renderer() {
+        if (r.IsInitialized())
+            r.WaitForGraphicsQueue();
+        if (gui) {
+            ImGui_ImplDX12_Shutdown();
+            ImGui_ImplWin32_Shutdown();
+            ImGui::DestroyContext();
+        }
+    }
+    void pipelines() {
+        D3D12_ROOT_PARAMETER params[4]{};
+        params[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_CBV;
+        D3D12_DESCRIPTOR_RANGE ranges[3]{};
+        for (int j = 0; j < 3; j++) {
+            ranges[j] = {D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 1, UINT(j), 0, 0};
+            params[j + 1].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
+            params[j + 1].DescriptorTable = {1, ranges + j};
+            params[j + 1].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
+        }
+        D3D12_STATIC_SAMPLER_DESC sam[2]{};
+        for (UINT i = 0; i < 2; i++) {
+            auto &s = sam[i];
+            s.Filter = i ? D3D12_FILTER_MIN_MAG_MIP_LINEAR : D3D12_FILTER_COMPARISON_MIN_MAG_LINEAR_MIP_POINT;
+            s.AddressU = s.AddressV = s.AddressW = D3D12_TEXTURE_ADDRESS_MODE_CLAMP;
+            s.ComparisonFunc = D3D12_COMPARISON_FUNC_LESS_EQUAL;
+            s.MaxLOD = FLT_MAX;
+            s.ShaderRegister = i;
+            s.ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
+            s.MaxAnisotropy = 1;
+        }
+        D3D12_ROOT_SIGNATURE_DESC desc{4, params, 2, sam,
+                                       D3D12_ROOT_SIGNATURE_FLAG_ALLOW_INPUT_ASSEMBLER_INPUT_LAYOUT};
+        ComPtr<ID3DBlob> blob, errors;
+        hr(D3D12SerializeRootSignature(&desc, D3D_ROOT_SIGNATURE_VERSION_1, &blob, &errors));
+        hr(r.GetDevice()->CreateRootSignature(0, blob->GetBufferPointer(), blob->GetBufferSize(),
+                                              IID_PPV_ARGS(&signature)));
+        auto shader = [&](const char *name, const char *type) {
+            ComPtr<ID3DBlob> b, err;
+            auto result = D3DCompileFromFile(L"Content/Valley.hlsl", nullptr, nullptr, name, type,
+                                             D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &b, &err);
+            if (FAILED(result))
+                throw runtime_error(err ? (char *)err->GetBufferPointer() : "Missing Valley.hlsl");
+            return b;
+        };
+        auto create = [&](Pipeline &pso, const char *vs, const char *ps, bool mesh, bool blend = false,
+                          bool post = false) {
+            auto v = shader(vs, "vs_5_1");
+            auto p = ps ? shader(ps, "ps_5_1") : ComPtr<ID3DBlob>{};
+            constexpr auto vec = DXGI_FORMAT_R32G32B32_FLOAT;
+            constexpr auto col = DXGI_FORMAT_R8G8B8A8_UNORM;
+            constexpr auto row = DXGI_FORMAT_R32G32B32A32_FLOAT;
+            constexpr auto inst = D3D12_INPUT_CLASSIFICATION_PER_INSTANCE_DATA;
+            D3D12_INPUT_ELEMENT_DESC layout[] = {{"POSITION", 0, vec, 0, 0},      {"NORMAL", 0, vec, 0, 12},
+                                                 {"COLOR", 0, col, 0, 24},        {"ROW", 0, row, 1, 0, inst, 1},
+                                                 {"ROW", 1, row, 1, 16, inst, 1}, {"ROW", 2, row, 1, 32, inst, 1},
+                                                 {"TINT", 0, row, 1, 48, inst, 1}};
+            D3D12_GRAPHICS_PIPELINE_STATE_DESC d{};
+            d.pRootSignature = signature.Get();
+            d.VS = {v->GetBufferPointer(), v->GetBufferSize()};
+            if (p)
+                d.PS = {p->GetBufferPointer(), p->GetBufferSize()};
+            if (mesh)
+                d.InputLayout = {layout, 7};
+            d.PrimitiveTopologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
+            d.SampleMask = UINT_MAX;
+            d.SampleDesc.Count = 1;
+            d.RasterizerState.FillMode = D3D12_FILL_MODE_SOLID;
+            d.RasterizerState.CullMode = D3D12_CULL_MODE_NONE;
+            d.RasterizerState.DepthClipEnable = true;
+            if (!p) {
+                d.RasterizerState.DepthBias = 110;
+                d.RasterizerState.SlopeScaledDepthBias = 1.35f;
+            }
+            d.DepthStencilState.DepthEnable = mesh;
+            d.DepthStencilState.DepthWriteMask = blend ? D3D12_DEPTH_WRITE_MASK_ZERO : D3D12_DEPTH_WRITE_MASK_ALL;
+            d.DepthStencilState.DepthFunc = D3D12_COMPARISON_FUNC_LESS_EQUAL;
+            d.DSVFormat = post ? DXGI_FORMAT_UNKNOWN : DXGI_FORMAT_D32_FLOAT;
+            d.NumRenderTargets = p ? 1 : 0;
+            if (p)
+                d.RTVFormats[0] = post ? col : DXGI_FORMAT_R16G16B16A16_FLOAT;
+            auto &b = d.BlendState.RenderTarget[0];
+            b.RenderTargetWriteMask = 15;
+            b.BlendEnable = blend;
+            b.SrcBlend = D3D12_BLEND_SRC_ALPHA;
+            b.DestBlend = D3D12_BLEND_ONE;
+            b.BlendOp = D3D12_BLEND_OP_ADD;
+            b.SrcBlendAlpha = D3D12_BLEND_ONE;
+            b.DestBlendAlpha = D3D12_BLEND_ZERO;
+            b.BlendOpAlpha = D3D12_BLEND_OP_ADD;
+            hr(r.GetDevice()->CreateGraphicsPipelineState(&d, IID_PPV_ARGS(&pso)));
+        };
+        create(opaque, "sceneVS", "world", true);
+        create(fx, "sceneVS", "effect", true, true);
+        create(shadow, "shadowVS", nullptr, true);
+        create(sky, "screen", "atmosphere", false);
+        create(finish, "screen", "finish", false, false, true);
+    }
+    void resize(unsigned width, unsigned height) {
+        if (!width || !height || (w == width && h == height))
+            return;
+        check(r.WaitForGraphicsQueue(), "GPU sync");
+        w = width;
+        h = height;
+        depth.release(r);
+        hdr.release(r);
+        output.release(r);
+        check(presenter.Resize(w, h), "Swapchain resize");
+        depth.init(r, w, h, true);
+        hdr.init(r, w, h, false);
+        output.init(r, w, h, false, true);
+    }
+    void init(HWND window, unsigned width, unsigned height, Meshes &meshes) {
+        check(r.Initialize(), "Mofura D3D12 initialization");
+        check(presenter.Initialize(window, width, height), "Swapchain initialization");
+        presenter.SetVSyncEnabled(false);
+        ComPtr<IDXGIFactory6> factory;
+        ComPtr<IDXGIAdapter> adapter;
+        DXGI_ADAPTER_DESC desc{};
+        if (SUCCEEDED(CreateDXGIFactory1(IID_PPV_ARGS(&factory))) &&
+            SUCCEEDED(factory->EnumAdapterByLuid(r.GetDevice()->GetAdapterLuid(), IID_PPV_ARGS(&adapter))) &&
+            SUCCEEDED(adapter->GetDesc(&desc)))
+            wofstream("Saved/Adapter.log") << desc.Description;
+        resize(width, height);
+        sunMap.init(r, 3072, 3072, true);
+        pipelines();
+        for (auto &f : frames) {
+            f.cmd = r.CreateGraphicsCommandList();
+            check(bool(f.cmd), "Command list");
+            f.instances.init(r, maxInstances * sizeof(Instance));
+            f.cb.init(r, 512);
+        }
+        static_assert(sizeof(Scene) <= 512);
+        // Upload all static Blender geometry and terrain once.
+        size_t n = meshes.data.size() * sizeof(Vertex);
+        Buffer upload;
+        upload.init(r, n);
+        memcpy(upload.map(), meshes.data.data(), n);
+        upload.unmap();
+        geo.init(r, n, RHIMemoryUsage::Default);
+        auto &cmd = *frames[0].cmd;
+        check(cmd.Reset(), "Reset geometry upload");
+        auto *cl = (ID3D12GraphicsCommandList *)cmd.GetNativeCommandList();
+        cl->CopyBufferRegion(geo.res(), 0, upload.res(), 0, n);
+        check(cmd.Close() && r.ExecuteGraphicsCommandList(cmd, true), "Geometry upload");
+        vector<Vertex>().swap(meshes.data);
+        ImGui::CreateContext();
+        auto &io = ImGui::GetIO();
+        io.IniFilename = nullptr;
+        io.LogFilename = nullptr;
+        io.ConfigFlags |= ImGuiConfigFlags_NoMouseCursorChange;
+        check(ImGui_ImplWin32_Init(window), "Win32 input");
+        ImGui_ImplDX12_InitInfo info{};
+        info.Device = r.GetDevice();
+        info.CommandQueue = r.GetGraphicsQueue();
+        info.NumFramesInFlight = 3;
+        info.RTVFormat = DXGI_FORMAT_R8G8B8A8_UNORM;
+        info.UserData = &r;
+        info.SrvDescriptorHeap = r.GetShaderVisibleResourceHeap();
+        info.SrvDescriptorAllocFn = [](auto *i, auto *c, auto *g) {
+            check(((D3D12RHI *)i->UserData)->AllocateShaderVisibleDescriptor(*c, *g), "ImGui descriptor");
+        };
+        info.SrvDescriptorFreeFn = [](auto *i, auto c, auto g) {
+            ((D3D12RHI *)i->UserData)->ReleaseShaderVisibleDescriptor(c, g);
+        };
+        check(ImGui_ImplDX12_Init(&info), "DX12 UI");
+        gui = true;
+    }
+    void render(const Scene &scene, Meshes &meshes, string capture = "") {
+        auto &f = frames[index++ % 3];
+        auto &cmd = *f.cmd;
+        check(cmd.Reset(), "Frame reset");
+        memcpy(f.cb.map(), &scene, sizeof(scene));
+        f.cb.unmap();
+        auto *stream = (Instance *)f.instances.map();
+        UINT n = 0;
+        for (auto &[key, b] : meshes.batches) {
+            if (b.items.empty())
+                continue;
+            check(n + b.items.size() <= maxInstances, "Too many instances");
+            b.offset = n;
+            memcpy(stream + n, b.items.data(), b.items.size() * sizeof(Instance));
+            n += UINT(b.items.size());
+        }
+        f.instances.unmap();
+        auto *cl = (ID3D12GraphicsCommandList *)cmd.GetNativeCommandList();
+        ID3D12DescriptorHeap *heaps[] = {r.GetShaderVisibleResourceHeap()};
+        cl->SetDescriptorHeaps(1, heaps);
+        cl->SetGraphicsRootSignature(signature.Get());
+        cl->SetGraphicsRootConstantBufferView(0, f.cb.res()->GetGPUVirtualAddress());
+        D3D12_VERTEX_BUFFER_VIEW vb[] = {geo.view(sizeof(Vertex)), f.instances.view(sizeof(Instance))};
+        cl->IASetVertexBuffers(0, 2, vb);
+        cl->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+        auto viewport = [&](UINT x, UINT y) {
+            D3D12_VIEWPORT v{0, 0, float(x), float(y), 0, 1};
+            D3D12_RECT sc{0, 0, LONG(x), LONG(y)};
+            cl->RSSetViewports(1, &v);
+            cl->RSSetScissorRects(1, &sc);
+        };
+        auto draw = [&](Pipeline &pass) {
+            cl->SetPipelineState(pass.Get());
+            for (auto &[name, b] : meshes.batches) {
+                if (b.items.empty() || name.starts_with("fx") != (&pass == &fx))
+                    continue;
+                if (&pass == &shadow &&
+                    (name.starts_with("grass") || name == "river" || name == "falls" || name == "mountains"))
+                    continue;
+                cl->DrawInstanced(b.count, UINT(b.items.size()), b.start, b.offset);
+            }
+        };
+        viewport(3072, 3072);
+        auto d = sunMap.cpu();
+        cl->OMSetRenderTargets(0, nullptr, false, &d);
+        cmd.ClearDepthStencil(sunMap.target, 1);
+        draw(shadow);
+        cmd.TransitionTexture(*sunMap.tex, State::DepthWrite, State::ShaderResource);
+        cl->SetGraphicsRootDescriptorTable(1, {sunMap.srv.GpuHandle});
+        viewport(w, h);
+        d = depth.cpu();
+        auto target = hdr.cpu();
+        cl->OMSetRenderTargets(1, &target, false, &d);
+        cmd.ClearDepthStencil(depth.target, 1);
+        cl->SetPipelineState(sky.Get());
+        cl->DrawInstanced(3, 1, 0, 0);
+        draw(opaque);
+        draw(fx);
+        cmd.TransitionTexture(*sunMap.tex, State::ShaderResource, State::DepthWrite);
+        cmd.TransitionTexture(*depth.tex, State::DepthWrite, State::ShaderResource);
+        cmd.TransitionTexture(*hdr.tex, State::RenderTarget, State::ShaderResource);
+        target = output.cpu();
+        cl->OMSetRenderTargets(1, &target, false, nullptr);
+        cl->SetGraphicsRootDescriptorTable(2, {hdr.srv.GpuHandle});
+        cl->SetGraphicsRootDescriptorTable(3, {depth.srv.GpuHandle});
+        cl->SetPipelineState(finish.Get());
+        cl->DrawInstanced(3, 1, 0, 0);
+        cmd.TransitionTexture(*hdr.tex, State::ShaderResource, State::RenderTarget);
+        cmd.TransitionTexture(*depth.tex, State::ShaderResource, State::DepthWrite);
+        ImGui_ImplDX12_RenderDrawData(ImGui::GetDrawData(), cl);
+        Buffer read;
+        unsigned stride = (w * 4 + 255) & ~255;
+        if (!capture.empty()) {
+            read.init(r, size_t(stride) * h, RHIMemoryUsage::Readback);
+            cmd.TransitionTexture(*output.tex, State::RenderTarget, State::CopySource);
+            D3D12_TEXTURE_COPY_LOCATION src{}, dst{};
+            src.pResource = (ID3D12Resource *)output.tex->GetNativeResource();
+            dst.pResource = read.res();
+            dst.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
+            dst.PlacedFootprint.Footprint = {DXGI_FORMAT_R8G8B8A8_UNORM, w, h, 1, stride};
+            cl->CopyTextureRegion(&dst, 0, 0, 0, &src, nullptr);
+            cmd.TransitionTexture(*output.tex, State::CopySource, State::RenderTarget);
+        }
+        check(cmd.Close() && r.ExecuteGraphicsCommandList(cmd, !capture.empty()), "GPU submission");
+        if (!capture.empty()) {
+            auto *bytes = (unsigned char *)read.map();
+            if (capture.ends_with(".png")) {
+                photoSaved = photograph(capture, w, h, stride, bytes);
+            } else {
+                ofstream file(capture, ios::binary | (capture.ends_with("Reel.ppm") ? ios::app : ios::trunc));
+                file << "P6\n" << w << " " << h << "\n255\n";
+                vector<char> row(3 * w);
+                for (unsigned y = 0; y < h; y++) {
+                    for (unsigned x = 0; x < w; x++)
+                        memcpy(row.data() + 3 * x, bytes + y * stride + x * 4, 3);
+                    file.write(row.data(), row.size());
+                }
+            }
+            read.unmap();
+        }
+        check(presenter.PresentTexture(*output.tex), "Present");
+        r.CollectGarbage();
+    }
+};
+} // namespace star
