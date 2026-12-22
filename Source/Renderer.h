@@ -27,6 +27,8 @@ struct Surface {
             r.ReleaseTextureView(target);
         if (srv.IsValid())
             r.ReleaseTextureView(srv);
+        target = {};
+        srv = {};
         tex.reset();
     }
     D3D12_CPU_DESCRIPTOR_HANDLE cpu() { return {target.CpuHandle}; }
@@ -58,7 +60,8 @@ struct Renderer {
     ComPtr<ID3D12RootSignature> signature;
     using Pipeline = ComPtr<ID3D12PipelineState>;
     Pipeline opaque, fx, sky, finish, shadow;
-    Surface depth, hdr, output, sunMap;
+    Surface depth, hdr, output, sunMap, portraitDepth, portraitColor;
+    bool allowSupersampling = true;
     Buffer geo;
     Frame frames[3];
     unsigned w = 0, h = 0, index = 0;
@@ -169,6 +172,9 @@ struct Renderer {
         h = height;
         depth.release(r);
         hdr.release(r);
+        portraitDepth.release(r);
+        portraitColor.release(r);
+        allowSupersampling = w * h <= 2304000 && max(w, h) <= 8192;
         output.release(r);
         check(presenter.Resize(w, h), "Swapchain resize");
         depth.init(r, w, h, true);
@@ -232,6 +238,22 @@ struct Renderer {
         gui = true;
     }
     void render(const Scene &scene, Meshes &meshes, string capture = "") {
+        // Use four scene samples per output pixel for close-ups. The bilinear HDR lookup
+        // in the finish pass resolves the 2x2 footprint. Keep text and the HUD at native size.
+        bool closeup = scene.frame.z >= 2;
+        if (closeup && allowSupersampling && !portraitColor.tex) {
+            try {
+                portraitDepth.init(r, w * 2, h * 2, true);
+                portraitColor.init(r, w * 2, h * 2, false);
+            } catch (const runtime_error &) {
+                portraitDepth.release(r);
+                portraitColor.release(r);
+                allowSupersampling = false;
+            }
+        }
+        bool supersample = closeup && allowSupersampling;
+        auto &zBuffer = supersample ? portraitDepth : depth;
+        auto &colorBuffer = supersample ? portraitColor : hdr;
         auto &f = frames[index++ % 3];
         auto &cmd = *f.cmd;
         check(cmd.Reset(), "Frame reset");
@@ -280,26 +302,27 @@ struct Renderer {
         draw(shadow);
         cmd.TransitionTexture(*sunMap.tex, State::DepthWrite, State::ShaderResource);
         cl->SetGraphicsRootDescriptorTable(1, {sunMap.srv.GpuHandle});
-        viewport(w, h);
-        d = depth.cpu();
-        auto target = hdr.cpu();
+        viewport(supersample ? w * 2 : w, supersample ? h * 2 : h);
+        d = zBuffer.cpu();
+        auto target = colorBuffer.cpu();
         cl->OMSetRenderTargets(1, &target, false, &d);
-        cmd.ClearDepthStencil(depth.target, 1);
+        cmd.ClearDepthStencil(zBuffer.target, 1);
         cl->SetPipelineState(sky.Get());
         cl->DrawInstanced(3, 1, 0, 0);
         draw(opaque);
         draw(fx);
         cmd.TransitionTexture(*sunMap.tex, State::ShaderResource, State::DepthWrite);
-        cmd.TransitionTexture(*depth.tex, State::DepthWrite, State::ShaderResource);
-        cmd.TransitionTexture(*hdr.tex, State::RenderTarget, State::ShaderResource);
+        cmd.TransitionTexture(*zBuffer.tex, State::DepthWrite, State::ShaderResource);
+        cmd.TransitionTexture(*colorBuffer.tex, State::RenderTarget, State::ShaderResource);
+        viewport(w, h);
         target = output.cpu();
         cl->OMSetRenderTargets(1, &target, false, nullptr);
-        cl->SetGraphicsRootDescriptorTable(2, {hdr.srv.GpuHandle});
-        cl->SetGraphicsRootDescriptorTable(3, {depth.srv.GpuHandle});
+        cl->SetGraphicsRootDescriptorTable(2, {colorBuffer.srv.GpuHandle});
+        cl->SetGraphicsRootDescriptorTable(3, {zBuffer.srv.GpuHandle});
         cl->SetPipelineState(finish.Get());
         cl->DrawInstanced(3, 1, 0, 0);
-        cmd.TransitionTexture(*hdr.tex, State::ShaderResource, State::RenderTarget);
-        cmd.TransitionTexture(*depth.tex, State::ShaderResource, State::DepthWrite);
+        cmd.TransitionTexture(*colorBuffer.tex, State::ShaderResource, State::RenderTarget);
+        cmd.TransitionTexture(*zBuffer.tex, State::ShaderResource, State::DepthWrite);
         ImGui_ImplDX12_RenderDrawData(ImGui::GetDrawData(), cl);
         Buffer read;
         unsigned stride = (w * 4 + 255) & ~255;

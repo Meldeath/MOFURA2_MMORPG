@@ -38,6 +38,9 @@ float pathWidth(float x, float z) {
         r = min(r, min(abs(remainderf(x + 4, 11)), abs(remainderf(z - 79, 11))) - 2.31f);
     return r;
 }
+float innWalk(float x, float z) {
+    return max(abs(z - 12.36f) - 1.19f, abs(x + 5.72f) - 3.62f);
+}
 V meadow(float x, float z) {
     float f = .45f + .25f * sin(.4f * x + .23f * z) + .21f * cos(.56f * z) + .12f * sin(x * 1.8f - z * .7f);
     return mix(rgb(0x50843d), rgb(0xc2c551), f);
@@ -47,7 +50,7 @@ V earth(float x, float z) {
     if (r < 12)
         return mix(rgb(0x645162), rgb(0xae8866), .35f + .21f * cos(r * 3) + .29f * sin(x + z));
     V grass = meadow(x, z);
-    float f = pathWidth(x, z) + .24f * sin(5 * x + z) + .23f * cos(z * 3 - x * .57f);
+    float f = min(pathWidth(x, z), innWalk(x, z)) + .24f * sin(5 * x + z) + .23f * cos(z * 3 - x * .57f);
     V dirt = mix(rgb(0xc19662), rgb(0xe4be86), .45f + .23f * cos(z * 1.7f));
     if (z > 73 && x < 17 && x > -35 && z < 122)
         return mix(rgb(0xbbab9a), rgb(0xd4c9b4), smooth(1 - f));
@@ -83,76 +86,84 @@ struct Valley {
                 return true;
         return false;
     }
-    static bool onParapet(V p,float pad){
-        return abs(p.x-28)<15+pad && abs(abs(p.z-32)-3)<.24f+pad;
+    static bool onParapet(V p, float pad) {
+        return abs(p.x - 28) < 15 + pad && abs(abs(p.z - 32) - 3) < .24f + pad;
     }
-    bool walkable(V p,float pad=.3f) const {
-        if(p.x< -64||p.x>94||p.z< -38||p.z>131||p.y<.04f)return false;
+    bool walkable(V p, float pad = .3f) const {
+        if (p.x < -64 || p.x > 94 || p.z < -38 || p.z > 131 || p.y < .04f)
+            return false;
         // Keep feet on the bridge deck, inside its parapets.
-        if(onParapet(p,pad))return false;
-        return !blocked(p,pad);
+        if (onParapet(p, pad))
+            return false;
+        return !blocked(p, pad);
     }
-    bool clearWalk(V a,V b,float pad=.3f)const{
-        int n=max(1,int(ceil(dist(a,b)/.33f)));
-        float y=floorY(a.x,a.z);
-        for(int i=1;i<=n;i++){
-            V p=mix(a,b,float(i)/n);
-            p.y=floorY(p.x,p.z);
-            if(!walkable(p,pad)||abs(p.y-y)>.53f)return false;
-            y=p.y;
+    bool clearWalk(V a, V b, float pad = .3f) const {
+        int n = max(1, int(ceil(dist(a, b) / .33f)));
+        float y = floorY(a.x, a.z);
+        for (int i = 1; i <= n; i++) {
+            V p = mix(a, b, float(i) / n);
+            p.y = floorY(p.x, p.z);
+            if (!walkable(p, pad) || abs(p.y - y) > .53f)
+                return false;
+            y = p.y;
         }
         return true;
     }
-    bool sight(V a,V b)const{
-        int n=max(1,int(ceil((b-a).length()/.29f)));
-        for(int i=1;i<n;i++){
-            V p=mix(a,b,float(i)/n);
-            if(blocked(p,.04f)||p.y<floorY(p.x,p.z))return false;
+    bool sight(V a, V b) const {
+        int n = max(1, int(ceil((b - a).length() / .29f)));
+        for (int i = 1; i < n; i++) {
+            V p = mix(a, b, float(i) / n);
+            if (blocked(p, .04f) || p.y < floorY(p.x, p.z))
+                return false;
         }
         return true;
     }
     // Camera is a swept sphere. The final bisection keeps it off wall faces
     // even at photo-mode distances, where a fixed number of samples would tunnel.
-    float cameraLimit(V focus,V backwards,float radius)const {
-        auto free=[&](float d){
-            V p=focus+backwards*d;
-            return !blocked(p,.19f)&&p.y>floorY(p.x,p.z)+.23f &&
-                   !(onParapet(p,.16f)&&p.y<floorY(p.x,32)+1.02f);
+    float cameraLimit(V focus, V backwards, float radius) const {
+        auto free = [&](float d) {
+            V p = focus + backwards * d;
+            return !blocked(p, .19f) && p.y > floorY(p.x, p.z) + .23f &&
+                   !(onParapet(p, .16f) && p.y < floorY(p.x, 32) + 1.02f);
         };
-        float safe=0;
-        for(float t=.22f;t<radius+.22f;t+=.22f){
-            float end=min(radius,t);
-            if(!free(end)){
-                for(int i=0;i<6;++i){
-                    float mid=(safe+end)*.5f;
-                    if(free(mid))safe=mid;else end=mid;
+        float safe = 0;
+        for (float t = .22f; t < radius + .22f; t += .22f) {
+            float end = min(radius, t);
+            if (!free(end)) {
+                for (int i = 0; i < 6; ++i) {
+                    float mid = (safe + end) * .5f;
+                    if (free(mid))
+                        safe = mid;
+                    else
+                        end = mid;
                 }
                 return safe;
             }
-            safe=end;
+            safe = end;
         }
         return radius;
     }
     V move(V p, V dx) const {
         V q = p;
-        int steps=max(1,int(ceil(dx.length()/.24f)));
-        dx=dx*(1.f/steps);
-        for(int i=0;i<steps;i++)
-        for (int axis = 0; axis < 2; axis++) {
-            V t = q;
-            if (axis)
-                t.z += dx.z;
-            else
-                t.x += dx.x;
-            if (t.y > 12.75f && t.y < 18.8f && abs(t.z - 75) < 1.42f && abs(t.x + 4) < 5)
-                continue;
-            if (t.x < -64 || t.x > 94 || t.z < -38 || t.z > 131 || blocked(t))
-                continue;
-            if (onParapet(t,.25f)&&!onParapet(q,.25f)&&t.y<floorY(t.x,32)+.77f) continue;
-            if (floorY(t.x, t.z) < -.12f && p.y < .4f)
-                continue;
-            q = t;
-        }
+        int steps = max(1, int(ceil(dx.length() / .24f)));
+        dx = dx * (1.f / steps);
+        for (int i = 0; i < steps; i++)
+            for (int axis = 0; axis < 2; axis++) {
+                V t = q;
+                if (axis)
+                    t.z += dx.z;
+                else
+                    t.x += dx.x;
+                if (t.y > 12.75f && t.y < 18.8f && abs(t.z - 75) < 1.42f && abs(t.x + 4) < 5)
+                    continue;
+                if (t.x < -64 || t.x > 94 || t.z < -38 || t.z > 131 || blocked(t))
+                    continue;
+                if (onParapet(t, .25f) && !onParapet(q, .25f) && t.y < floorY(t.x, 32) + .77f)
+                    continue;
+                if (floorY(t.x, t.z) < -.12f && p.y < .4f)
+                    continue;
+                q = t;
+            }
         return q;
     }
     void shape(Meshes &m) {
@@ -253,12 +264,15 @@ struct Valley {
         }
         for (float x : {-5.f, 4.f}) {
             for (int i = 0; i < 5; i++)
-                put("rail", land(x, 1.5f + i * 3), {1, 1, 1}, pi / 2);
+                if (x > 0 || i < 3)
+                    put("rail", land(x, 1.5f + i * 3), {1, 1, 1}, pi / 2);
         }
         for (int j = 0; j < 8; j++) {
             float z = 4 + j * 9.f;
             for (float s : {-1, 1}) {
                 float x = road(z) + s * 3.71f;
+                if (s < 0 && j == 1)
+                    z = 15.38f;
                 put(j % 2 ? "lamp" : "banner", land(x, z), {1, 1, 1}, pi * .91f);
             }
         }
@@ -306,25 +320,25 @@ struct Valley {
         }
         // Market booths leave the main quest road clear, with a small courtyard
         // between the royal gate and the observatory.
-        auto stall=[&](float x,float z,float angle,unsigned tint){
-            V p=land(x,z);
-            put("market",p,{1,1,1},angle,rgb(tint));
-            solid(p,1.01f,1.84f,2.85f);
-            V barrel=land(x,z+2.38f);
-            put("cask",barrel,{.92f,.92f,.92f},angle);
-            solid(barrel,.4f,.4f,1.1f);
+        auto stall = [&](float x, float z, float angle, unsigned tint) {
+            V p = land(x, z);
+            put("market", p, {1, 1, 1}, angle, rgb(tint));
+            solid(p, 1.01f, 1.84f, 2.85f);
+            V barrel = land(x, z + 2.38f);
+            put("cask", barrel, {.92f, .92f, .92f}, angle);
+            solid(barrel, .4f, .4f, 1.1f);
         };
-        stall(4.76f,17,-1.64f,0x903327);
-        stall(-9.2f,24,pi*.5f,0x27617b);
-        for(int j=0;j<3;j++){
-            stall(-8.16f,84+j*8.f,pi*.5f, j%2?0x315b66:0x8d3541);
-            stall(.25f,88+j*8.f,-pi*.5f, j%2?0x3a5584:0xc87b31);
+        stall(4.76f, 17, -1.64f, 0x903327);
+        stall(-9.2f, 24, pi * .5f, 0x27617b);
+        for (int j = 0; j < 3; j++) {
+            stall(-8.16f, 84 + j * 8.f, pi * .5f, j % 2 ? 0x315b66 : 0x8d3541);
+            stall(.25f, 88 + j * 8.f, -pi * .5f, j % 2 ? 0x3a5584 : 0xc87b31);
         }
-        for(V p:{land(-6.2f,8),land(6,37),land(4,78),land(-21,16)}){
-            put("wagon",p,{1,1,1},.27f);
-            solid(p,1.06f,1.19f,1.8f);
+        for (V p : {land(-6.2f, 8), land(6, 37), land(4, 78), land(-21, 16)}) {
+            put("wagon", p, {1, 1, 1}, .27f);
+            solid(p, 1.06f, 1.19f, 1.8f);
         }
-        for(int i=0;i<940;i++){
+        for (int i = 0; i < 940; i++) {
             float x = random(-84, 106), z = random(-34, 141);
             auto p = land(x, z);
             if (pathWidth(x, z) < 3 || p.y < 1 || blocked(p, 2) || dist(p, {72, 0, 69}) < 14 ||
@@ -355,11 +369,14 @@ struct Valley {
             float r = random(.07f, .66f);
             put("rock", p, {r * 1.27f, r * .73f, r}, x, rgb(0xb2aba0) * random(.61f, 1));
         }
-        for(int i=0;i<33;i++)for(int j=0;j<36;j++){
-            float x=-43.4f+i*.63f+random(-.08f,.08f),z=11+j*.5f;
-            if(abs(z-23)<1.3f||dist({x,0,z},{-30,0,16})<3.6f)continue;
-            put("wheat",land(x,z),{1,random(.68f,1.08f),1},random(-.41f,.41f));
-        }
+        for (int i = 0; i < 33; i++)
+            for (int j = 0; j < 36; j++) {
+                float x = -43.4f + i * .63f + random(-.08f, .08f), z = 11 + j * .5f;
+                if (abs(z - 23) < 1.3f || dist({x, 0, z}, {-30, 0, 16}) < 3.6f)
+                    continue;
+                put("wheat", land(x, z), {1, random(.68f, 1.08f), 1}, random(-.41f, .41f));
+            }
+        solid(land(-4, 110.41f), 2.34f, 1.09f, 5.5f);
         // Reusable blade patches, with individual clumps scattered across the ground.
         for (int k = 0; k < 4; k++) {
             for (int j = 0; j < 37; j++) {
@@ -380,8 +397,8 @@ struct Valley {
         }
         m.add("fxring", v);
         // Camera-facing translucent particles use the local corners for a soft radial falloff.
-        quad({-1,-1,0},{-1,1,0},{1,1,0},{1,-1,0},{0,0,1},{1,1,1},15);
-        m.add("fxmist",v);
+        quad({-1, -1, 0}, {-1, 1, 0}, {1, 1, 0}, {1, -1, 0}, {0, 0, 1}, {1, 1, 1}, 15);
+        m.add("fxmist", v);
         m.batches["fxball"] = m.batches.at("spark");
         m.batches["fxbar"] = m.batches.at("dye");
     }
@@ -402,7 +419,8 @@ struct Valley {
                 continue;
             if (d > 178 || (d > 38 && dot(p.pos - eye, scene.forward()) < -23))
                 continue;
-            if(p.key=="wheat"&&d>53)continue;
+            if (p.key == "wheat" && d > 53)
+                continue;
             if (p.key == "rock" && d > 65 && p.size.x < 1)
                 continue;
             m.draw(p.key == "oak" ? (d < 29 ? "oak0" : "oak1") : p.key, S(p.size) * Y(p.yaw) * T(p.pos), p.color);
@@ -424,8 +442,8 @@ struct Valley {
                     if (d2 > 1070 || d2 > 400 && j > 1 || d2 > 98 && j > 3 ||
                         zz > 73 && xx < 17 && xx > -35 && zz < 122)
                         continue;
-                    if (sq(xx - 72) + sq(zz - 69) < 136 || pathWidth(xx, zz) < .21f + seed * .35f ||
-                        field(xx, zz) < .32f)
+                    if (sq(xx - 72) + sq(zz - 69) < 136 ||
+                        min(pathWidth(xx, zz), innWalk(xx, zz)) < .21f + seed * .35f || field(xx, zz) < .32f)
                         continue;
                     V p = land(xx, zz);
                     if (dot(p - eye, scene.forward()) < -1)
@@ -439,13 +457,14 @@ struct Valley {
         }
         for (int i = 0; i < 154; i++) {
             float f = fmodf(t * .38f + i * .137f, 1);
-            V p{32 + 4.8f * sin(i * 7.f)+f*cos(i*3.84f), .18f + f * 2.42f, 59.8f - f * 3 + cos(i * 1.6f)};
+            V p{32 + 4.8f * sin(i * 7.f) + f * cos(i * 3.84f), .18f + f * 2.42f, 59.8f - f * 3 + cos(i * 1.6f)};
             m.draw("fxmist", S(.82f + f * 2.3f) * T(p), rgb(0xb2faff), .11f * (1 - f));
-            m.draw("fxball",S(.043f*(1-f))*T(p+V{0,.24f,0}),rgb(0xb7e8ff),.62f*(1-f));
+            m.draw("fxball", S(.043f * (1 - f)) * T(p + V{0, .24f, 0}), rgb(0xb7e8ff), .62f * (1 - f));
         }
-        for (V lamp:lamps){
-            if(dist(lamp,eye)>46)continue;
-            m.draw("fxmist",S(1.65f)*T(lamp),rgb(0xffa647),.38f*(1.13f-scene.sun.w));
+        for (V lamp : lamps) {
+            if (dist(lamp, eye) > 46)
+                continue;
+            m.draw("fxmist", S(1.65f) * T(lamp), rgb(0xffa647), .38f * (1.13f - scene.sun.w));
         }
     }
 };

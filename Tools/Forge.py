@@ -279,6 +279,72 @@ for k in range(24):
     a=k*tau/24
     poly([(cos(a)*1.28,.078,sin(a)*1.28),(.75*cos(a-.124),.078,.75*sin(a-.124)),(.75*cos(a+.124),.078,.75*sin(a+.124))],copper)
 save('plinth')
+# Head geometry is fitted separately to the armature in Portraits.py.
+# Linen sleeves, fitted tunics, folded scarves and leather work gear.
+linen=color('f4d49d',4); strap=color('553127',4); seam=color('ca8d4a',6)
+lathe((0,0,0),[(-.33,.071,.079),(-.24,.104,.091),(-.12,.126,.12),(.005,.128,.125),(.08,.076,.06)],linen,14,True)
+cyl((0,-.235,0),.106,.034,cloth,14)
+save('sleeve')
+lathe((0,0,0),[(-.317,.057,.056),(-.214,.074,.075),(-.09,.086,.09),(.01,.076,.075)],strap,14,True)
+for y in (-.114,-.268):cyl((0,y,0),.09 if y>-.2 else .078,.023,seam)
+orb((0,-.35,.014),(.071,.099,.077),strap)
+for k in range(4):orb((-.045+.03*k,-.385,.064),(.018,.047,.036),wood,7,4)
+save('mitten')
+for j in range(3):
+    lathe((0,0,0),[(-.28,.301,.219),(-.07,.21,.161),(.061,.203,.16),(.339,.269,.165),(.428,.268,.141),(.507,.106,.111)],cloth,18,True)
+    lathe((0,0,0),[(-.279,.304,.221),(-.257,.293,.219)],linen,18)
+    lathe((0,0,0),[(-.021,.226,.18),(.054,.218,.173)],strap,18)
+    lathe((0,0,0),[(.394,.289,.168),(.445,.251,.192),(.49,.16,.146),(.525,.13,.12)],linen if j==0 else cloth,18,True)
+    for i in range(4):orb((0,.114+.066*i,.167),(.011,.011,.009),gold)
+    box((0,.013,.189),(.091,.065,.023),seam)
+    box((0,.013,.203),(.053,.033,.014),strap)
+    box((.198,-.035,.111),(.13,.152,.102),wood,Y(.34))
+    box((.202,.014,.121),(.141,.059,.108),light,Y(.34))
+    if j==0:
+        for s in (-1,1):
+            beam((s*.175,.419,.126),(s*.091,.308,.164),.023,strap)
+        box((0,.182,.171),(.229,.266,.031),linen)
+        box((0,-.138,.227),(.357,.323,.03),linen,X(-.21))
+        box((0,-.165,.248),(.218,.126,.032),light,X(-.21))
+    if j==1:
+        for s in (-1,1):beam((s*.204,.421,.103),(s*.141,.045,.142),.036,strap)
+        box((0,.158,-.257),(.441,.509,.238),wood)
+        box((0,.286,-.309),(.458,.168,.204),light)
+        for x in (-.141,.141):
+            box((x,.15,-.381),(.044,.51,.031),strap)
+            box((x,.224,-.424),(.053,.056,.025),seam)
+        beam((-.302,.449,-.285),(.302,.449,-.285),.106,linen)
+        for x in (-.17,.17):beam((x-.024,.449,-.285),(x+.024,.449,-.285),.111,strap)
+    if j==2:
+        for i in range(12):
+            a=tau*i/12
+            beam((.241*cos(a),.423,.188*sin(a)),(.279*cos(a),.398,.215*sin(a)),.024,gold,.003)
+        for s in (-1,1):beam((s*.261,.398,.09),(0,.317,.178),.034,seam,.018)
+    save('tunic'+str(j))
+# Hats are fitted independently of ears, braids and traveling packs.
+lathe((0,0,0),[(.119,.342,.344),(.14,.351,.347),(.165,.209,.211),(.266,.153,.146),(.312,.081,.084)],color('d69848',4),22)
+cyl((0,.198,0),.202,.058,cloth,22,.184)
+for s in (-1,1):beam((.152,.223,.088),(.24+s*.026,.382,.017),.023,linen,.002)
+save('straw')
+lathe((0,0,0),[(.104,.197,.192),(.17,.219,.217),(.274,.179,.168),(.334,.105,.082)],cloth,18,True)
+cyl((0,.149,0),.211,.043,strap,20)
+orb((.137,.156,.16),(.034,.034,.02),gold)
+for j in range(4):beam((.142,.153,.154),(.24+.017*j,.358-.029*j,.112),.022,ivory,.002)
+save('beret')
+# Swallows with forked tails and separate flight feathers.
+orb((0,0,0),(.073,.069,.22),iron,10,7)
+orb((0,-.025,.014),(.071,.059,.16),ivory)
+orb((0,.026,.181),(.065,.063,.067),iron)
+beam((0,.016,.215),(0,.012,.298),.029,light,.001)
+for s in (-1,1):
+    poly([(0,0,-.14),(s*.145,0,-.488),(s*.052,0,-.118)],iron)
+save('swallow')
+for s in (-1,1):
+    for i in range(8):
+        base=(s*.03,0,.122-.028*i)
+        tip=(s*(.651-.046*i),.042-.008*i,-.13-.032*i)
+        beam(base,tip,.052,iron if i<5 else steel,.004,5)
+    save('wing'+str(int(s>0)))
 # Modular articulated costume. Local anchors are hips, shoulders and knees.
 lathe((0,0,0),[(-.24,.275,.196),(-.06,.205,.144),(.1,.181,.14),(.32,.269,.161),(.443,.248,.13),(.49,.12,.1)],iron,16,True)
 for i in range(3):
@@ -296,54 +362,14 @@ for y in (-.045,.035):
     cyl((0,y,0),.219,.036,gold,16)
 box((0,.003,.202),(.103,.103,.043),gold,Z(.785))
 orb((0,.003,.231),(.045,.045,.016),aqua)
-for j in range(3):lathe((0,0,0),[(.405+j*.034,.257-j*.028,.18),(.455+j*.034,.275-j*.03,.18)],cloth,14,True)
+lathe((0,0,0),[(.397,.271,.169),(.428,.276,.198),(.444,.255,.187),(.463,.243,.179),(.476,.246,.19),(.489,.23,.168),(.508,.201,.158),(.525,.209,.157),(.538,.182,.134),(.527,.089,.084)],cloth,32,True)
+for y,r,z in ((.423,.28,.2),(.516,.208,.161)):
+    lathe((0,y,0),[(-.006,r,z),(.006,r,z)],gold,32,True)
+box((0,.431,.202),(.077,.077,.018),gold,Z(pi/4))
+box((0,.432,.217),(.051,.051,.013),aqua,Z(pi/4))
 save('coat')
-for j in range(5):
-    skin=[color(x) for x in ('db996d','aea0bc','a77452','75a2a9','ecae84')][j]
-    hair=[color(x) for x in ('482335','fff0c9','a3421f','192344','ddcbb5')][j]
-    lathe((0,0,0),[(-.132,.056,.072,.044),(-.089,.102,.111,.016),(.025,.146,.147,.006),(.131,.138,.14),(.19,.076,.08)],skin,20,True)
-    lathe((0,0,0),[(-.042,.015,.013,.146),(-.031,.018,.017,.151),(.037,.011,.009,.144)],skin,9,True)
-    orb((0,-.068,.136),(.035,.008,.008),tint(skin,.75),12,6)
-    beam((-.031,-.065,.143),(.031,-.065,.143),.0028,dark)
-    for s in (-1,1):
-        beam((s*.1,-.031,.009),(s*(.252 if j in (1,3) else .157),.108,-.06),.054,skin,.006)
-        orb((s*.056,.009,.142),(.034,.019,.012),ivory,14,8,Y(s*.34)@Z(.145*s))
-        orb((s*.054,.009,.154),(.014,.018,.007),iron,12,8)
-        orb((s*.054,.006,.160),(.011,.012,.004),color('358d92'))
-        orb((s*.054,.012,.164),(.008,.012,.003),black)
-        orb((s*.05,.017,.168),(.004,.004,.002),ivory)
-        beam((s*.024,.016,.155),(s*.062,.028,.152),.0035,dark,.005)
-        beam((s*.062,.028,.152),(s*.105,.022,.128),.005,dark,.001)
-        beam((s*.019,.043,.154),(s*.078,.058,.14),.006,tint(hair,.48),.008)
-        beam((s*.078,.058,.14),(s*.104,.038,.111),.008,tint(hair,.48),.001)
-        for k in range(4):
-            beam((s*(.106+k*.011),.153,.089),(s*(.104+k*.009),-.074-.047*k,.097-.013*k),.028,tint(hair,1-.043*k),.001,6)
-        orb((s*.147,-.058,.002),(.016,.035,.015),gold)
-        for k in range(5):
-            orb((s*(.098+.01*k),.105-k*.028,.08-k*.046),(.044,.127,.067),hair,8,5,Z(s*.13))
-    orb((0,.112,-.019),(.169,.135,.174),hair,16,10)
-    for k in range(10):
-        a=tau*k/10
-        orb((.056*cos(a),.124,-.157+.036*sin(a)),(.061,.13,.072),hair,10,6,X(-.48))
-    for k in range(8):
-        orb((.034*sin(k*3.8),.12-.079*k,-.199-.035*k),(.074-.004*k,.096,.062),hair)
-    for y,z in ((.1,-.225),(-.374,-.419)):
-        cyl((0,y,z),.095,.041,gold,12)
-    for s in (-1,1):
-        beam((0,.096,.174),(s*.165,.157,0),.015,gold)
-        beam((s*.126,.129,.095),(s*.211,.292,-.04),.039,gold,.002)
-        if j in (2,3):
-            beam((s*.125,.132,0),(s*.31,.233,-.056),.09,ivory,.048)
-            beam((s*.31,.233,-.056),(s*.294,.364,.015),.049,ivory,.001)
-    orb((0,.106,.174),(.031,.042,.024),gold)
-    orb((0,.106,.186),(.024,.034,.019),aqua)
-    for k in range(9):
-        angle=k*.33-1.32
-        beam((.116*sin(angle),.192,.057*cos(angle)),(.136*sin(angle),.079+.039*abs(sin(angle)),.177*cos(angle)),.041,tint(hair,.91+.08*cos(k)),.005,7)
-    if j==2: lathe((0,0,0),[(-.257,.032,.035,.113),(-.133,.109,.1,.064),(-.064,.121,.106,.026)],hair)
-    if j==4:
-        for s in (-1,1):beam((s*.087,.176,0),(s*.174,.366,-.033),.087,hair,.001,4)
-    save('head'+str(j))
+portraits=root/'Tools'/'Portraits.py'
+exec(compile(portraits.read_text(encoding='utf8'),str(portraits),'exec'),globals())
 lathe((0,0,0),[(-.34,.077,.085),(-.15,.092,.1),(.019,.119,.113)],iron)
 for i in range(3):
     y=-i*.065;r=.173-i*.011
@@ -365,9 +391,10 @@ lathe((0,0,0),[(-.43,.08,.096),(-.33,.074,.088),(-.147,.11,.106),(-.04,.099,.099
 for y in (-.346,-.117):cyl((0,y,0),.094 if y<-.2 else .12,.034,copper)
 orb((0,0,.049),(.11,.125,.092),silver)
 orb((0,0,.13),(.064,.089,.016),gold)
-orb((0,-.411,.056),(.098,.086,.178),iron)
-box((0,-.474,.057),(.178,.05,.297),dark)
 save('boot')
+orb((0,0,.056),(.098,.086,.178),iron)
+box((0,-.063,.057),(.178,.05,.297),dark)
+save('sabatons')
 # Cape with folds, binding, embroidered compass and falling stars.
 def cape(u,v):
     return V((u*(.24+v*.162),-.995*v-.06*v*(1-abs(u)),-.155-.205*v-.048*cos(u*8.7)*(.52+v*.5)+.051*u*u))
@@ -392,7 +419,11 @@ for i in range(3):
             beam((0,.344,0),(s*.223,.423,0),.048,gold,.01)
             beam((0,.408,0),(s*.113,.621,0),.047,steel,.006)
         lathe((0,0,0),[(.36,.057,.033),(.56,.092,.035),(1.24,.043,.021),(1.46,.001,.001)],silver,4)
-        beam((0,.439,.035),(0,1.296,.021),.012,aqua,.004)
+        for s in (-1,1):
+            beam((0,.439,.035*s),(0,1.296,.021*s),.012,aqua,.004)
+            for k in range(3):
+                beam((s*.046,.387+k*.049,0),(s*(.254-.058*k),.534+k*.062,0),.036,gold,.003,5)
+        orb((0,.371,0),(.078,.099,.057),aqua)
     if i==1:
         beam((0,-.85,0),(0,1,0),.023,wood,.041)
         for y in (-.79,.1,.76,.791,.98):cyl((0,y,0),.056,.03,gold)
@@ -402,9 +433,14 @@ for i in range(3):
         lathe((0,0,0),[(.99,.004,.004),(1.221,.096,.072),(1.472,.001,.001)],aqua,6)
     if i==2:
         for s in (-1,1):
-            beam((0,0,0),(0,s*.434,.062),.033,gold,.044)
-            beam((0,s*.434,.062),(0,s*.83,-.227),.044,wood,.018)
-            beam((0,s*.83,-.227),(0,0,-.227),.005,aqua)
+            def limb(u):return (0,s*u*.818,.103*sin(4.15*u)-.154*u+.071*max(0,8*u-7))
+            for k in range(16):
+                a=k/16;b=(k+1)/16
+                beam(limb(a),limb(b),.043-.022*a,wood if k<3 else gold if k%5==0 or k>12 else light,.043-.022*b)
+            for k in range(4):
+                _,y,z=limb(.25+k*.073)
+                beam((0,y,z),(0,y+s*.137,z+.114-.016*k),.042,ivory if k%2 else gold,.004,5)
+            orb(limb(.34),(.047,.062,.049),aqua)
     save('relic'+str(i))
 for s in (-1,1):
     p=V((0,.23,0));tip=V((2.53*s,.69,-.34))
@@ -546,6 +582,135 @@ for i in range(6):
     beam((x,0,z),tip,.019,color('b88334',1),.009,3)
     beam(tip,(tip[0]+.058,h+.194,z+.03),.055,color('ffe6a0',1),.008,5)
 save('wheat')
+# Distinct equipment silhouettes and articulated costume modules.
+brass=color('db9240',6)
+midnight=color('1a203e',4)
+parchment=color('fff0c5',4)
+leather=color('673423',4)
+# Convex kite shield with a fluted boss and inlaid sun.
+rim=[(0,.57),(.36,.395),(.345,-.064),(.267,-.325),(0,-.62),(-.267,-.325),(-.345,-.064),(-.36,.395)]
+def shieldpt(i,f,depth=0):
+    x,y=rim[i%8]
+    return (x*f,y*f,.133-.125*f*abs(x/.36)+depth)
+for j in range(8):
+    for u,v,mat in [(1,.92,gold),(.92,.876,iron),(.876,.835,silver),(.835,.012,cloth)]:
+        poly([shieldpt(j,u),shieldpt(j+1,u),shieldpt(j+1,v),shieldpt(j,v)],mat)
+    poly([shieldpt(j,1),shieldpt(j+1,1),shieldpt(j+1,1,-.078),shieldpt(j,1,-.078)],brass)
+    poly([shieldpt(j,1,-.078),shieldpt(j+1,1,-.078),(0,0,.046)],iron)
+    orb(shieldpt(j,.952,.01),(.022,.022,.018),ivory,7,4)
+    a=j*tau/8
+    beam((.069*sin(a),.069*cos(a),.16),(.263*sin(a),.384*cos(a),.14-.095*abs(sin(a))),.04,gold,.004,5)
+orb((0,0,.144),(.127,.127,.063),gold,12,6)
+orb((0,0,.18),(.094,.094,.051),aqua,7,5)
+for y in (-.207,.154):
+    beam((0,y,.077),(0,y,-.113),.025,leather)
+beam((0,-.207,-.114),(0,.154,-.114),.04,strap)
+save('aegis')
+# A long divided riding coat lined with gold embroidery.
+lathe((0,0,0),[(-.257,.266,.198),(-.033,.185,.15),(.249,.235,.158),(.394,.274,.171),(.482,.121,.116)],midnight,18,True)
+for i in range(20):
+    a=i*tau/20
+    b=(i+1)*tau/20
+    def hem(theta,f):
+        return ((.22+.174*f)*cos(theta),.037-f*(.637+.139*abs(cos(theta))),(.168+.177*f)*sin(theta)-f*.048)
+    if i in (2,3,4,5,6,7):continue
+    for u,v,c in [(0,.058,gold),(.058,.855,cloth),(.855,.91,gold),(.91,1,midnight)]:
+        poly([hem(a,u),hem(b,u),hem(b,v),hem(a,v)],c)
+    if i%2==0:beam(hem(a,.11),hem(a,.855),.009,gold,.004)
+for s in (-1,1):
+    for k in range(2):
+        beam((s*(.159+k*.075),.434,.12),(0,.113+k*.071,.163),.031,cloth if k==0 else gold,.018)
+for i in range(3):
+    lathe((0,0,0),[(.348+i*.044,.323-i*.071,.207-i*.033),(.45+i*.036,.197-i*.033,.174-i*.025)],cloth,20,True)
+    cyl((0,.351+i*.044,0),.258-i*.052,.013,gold,18)
+orb((0,.346,.226),(.071,.097,.035),gold)
+orb((0,.347,.251),(.047,.067,.023),aqua)
+for i in range(4):cyl((0,.022+i*.018,0),.204,.014,brass if i%2 else leather)
+save('vestment')
+lathe((0,0,0),[(-.328,.11,.114),(-.18,.103,.119),(.012,.131,.129),(.073,.106,.114)],cloth,16,True)
+for i in range(3):
+    lathe((0,0,0),[(-.104+i*.046,.161-i*.012,.162-i*.012),(-.083+i*.046,.159-i*.011,.159-i*.011),(.02+i*.043,.118-i*.017,.114-i*.015)],gold if i==0 else midnight,16,True)
+for s in (-1,1):
+    for j in range(3):beam((s*.08,.016,.062-j*.059),(s*(.246-j*.027),.135+j*.043,-.044-j*.044),.044,ivory if j%2 else gold,.003,5)
+save('mantle')
+lathe((0,0,0),[(-.346,.143,.154),(-.048,.089,.091),(.04,.103,.107)],cloth,14,True)
+for y in (-.324,-.286,-.095):cyl((0,y,0),.149 if y<-.2 else .112,.022,gold,14)
+orb((0,-.369,.018),(.072,.096,.086),midnight)
+save('cuff')
+# A leather jerkin, two straps, an asymmetric shoulder cape and a traveling quiver.
+lathe((0,0,0),[(-.228,.254,.173),(-.091,.221,.164),(.147,.195,.152),(.343,.253,.174),(.438,.242,.136),(.499,.128,.102)],leather,14,True)
+for j in range(5):
+    t=j*.063
+    lathe((0,t,0),[(.074,.222+j*.012,.178),(.125,.205+j*.012,.167)],light if j%2 else leather,14)
+for s in (-1,1):
+    beam((s*.218,.414,.135),(-s*.194,-.052,.159),.034,strap)
+    beam((s*.175,.36,.16),(-s*.187,-.047,.182),.008,brass)
+for i in range(3):
+    lathe((0,0,0),[(.344+i*.05,.282-.028*i,.212-.021*i),(.436+i*.047,.246-.043*i,.174-.019*i)],cloth,16,True)
+for i in range(3):box((-.179+i*.179,-.09,.164),(.142,.164,.074),strap,Y((1-i)*-.5))
+for i in range(3):orb((-.179+i*.179,-.084,.206),(.028,.028,.013),gold)
+save('jerkin')
+lathe((0,0,0),[(-.341,.071,.08),(-.21,.112,.1),(.01,.126,.133),(.061,.092,.095)],cloth,14,True)
+for j in range(3):
+    y=-.125+j*.066
+    lathe((0,0,0),[(y,.143,.154),(y+.064,.139,.133),(y+.114,.097,.097)],light if j==1 else leather,12)
+    cyl((0,y,0),.146,.014,brass)
+save('rangerArm')
+lathe((0,0,0),[(-.332,.062,.063),(-.108,.098,.101),(.03,.101,.101)],leather,12)
+for y in (-.287,-.216,-.057):cyl((0,y,0),.083 if y<-.2 else .115,.028,brass)
+orb((0,-.361,.028),(.072,.09,.074),strap)
+save('bracer')
+lathe((0,0,0),[(-.454,.084,.084),(.322,.119,.119),(.355,.12,.12)],leather,16)
+for y in (-.415,-.337,.267,.348):cyl((0,y,0),.104 if y<0 else .135,.031,gold)
+for j in range(9):
+    a=j*2.4
+    x=.083*sin(a); z=.076*cos(a); y=.58+.089*sin(j*7.42)
+    beam((x*.75,.269,z*.76),(x*1.4,y,z*1.4),.009,ivory)
+    for s in (-1,1):
+        beam((x*1.19,y-.119,z*1.19),(x*1.4+s*.032,y,z*1.4),.012,cloth if j%2 else ivory,.02,4)
+save('quiver')
+# Actual arrow attached to the nock during the draw, then flown along the shot.
+beam((0,0,-.91),(0,0,-.11),.015,light)
+beam((0,0,-.157),(0,0,0),.043,silver,.001,4)
+for s in (-1,1):
+    poly([(0,0,-.66),(.049*s,0,-.818),(.043*s,0,-.888),(0,0,-.84)],aqua)
+save('arrow')
+# Lighter greaves and knee seams for the cloth and leather sets.
+for style in range(2):
+    col=midnight if style==0 else leather
+    lathe((0,0,0),[(-.438,.076,.087),(-.335,.068,.084),(-.192,.102,.1),(-.057,.093,.09),(.025,.079,.08)],col,16,True)
+    for y,r in ((-.34,.086),(-.145,.107),(-.09,.108)):
+        cyl((0,y,0),r,.024,gold if style==0 else brass,16)
+    orb((0,-.013,.078),(.084,.088,.037),cloth,12,7)
+    if style==0:
+        box((0,-.011,.113),(.076,.076,.014),gold,Z(pi/4))
+        box((0,-.011,.124),(.043,.043,.01),aqua,Z(pi/4))
+    else:
+        for i in range(3):beam((-.061,-.048-i*.033,.072),(.061,.01-i*.033,.093),.009,brass)
+    save('greave'+str(style))
+# A floating, engraved spell focus.
+for s in (-1,1):
+    box((s*.108,0,0),(.206,.043,.27),parchment,Z(s*.24))
+    box((s*.112,-.024,0),(.225,.026,.296),brass,Z(s*.24))
+    for i in range(6):
+        box((s*.104,.029,.097-i*.035),(.154,.005,.007),leather,Z(s*.24))
+save('codex')
+
+# Paper sky lantern, ribs, oil cup and gold tassels.
+lathe((0,0,0),[(-.38,.198,.198),(-.28,.31,.31),(.036,.356,.356),(.268,.3,.3),(.38,.216,.216)],color('ffbe65',7),12,True)
+for k in range(6):
+    a=k*tau/6
+    x=cos(a);z=sin(a)
+    profile=[(.2,-.383),(.313,-.28),(.36,.036),(.306,.268),(.22,.38)]
+    for (r,y),(r2,y2) in zip(profile,profile[1:]):
+        beam((r*x,y,r*z),(r2*x,y2,r2*z),.011,copper,.009,4)
+    beam((.198*x,-.38,.198*z),(0,-.502,0),.009,wood)
+for y in (-.38,.38):cyl((0,y,0),.227,.063,wood,12)
+cyl((0,-.486,0),.067,.066,glow)
+save('wishlight')
+# Build both playable interiors with the same geometry and material utilities.
+interiors=root/'Tools'/'Interiors.py'
+exec(compile(interiors.read_text(encoding='utf8'),str(interiors),'exec'),globals())
 for screen in bpy.data.screens:
     for area in screen.areas:
         if area.type=='VIEW_3D':

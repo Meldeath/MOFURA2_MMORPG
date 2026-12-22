@@ -5,8 +5,41 @@ struct Interface {
     Adventure &g;
     View &view;
     Mode mode = Mode::Create;
-    bool quit = false, hasSave = false, replace = false;
-    Profile pending{};
+    bool quit = false, hasSave = false, replace = false, hidden = false, blockClick = false;
+    float portraitNoticeUntil = 0;
+    bool portraitSaved = false;
+    struct Save {
+        Profile profile{};
+        bool exists = false, valid = false;
+    };
+    array<Save, 3> slots{};
+    int selected = 0;
+    void selectSlot(int n) {
+        selected = n;
+        hasSave = slots[n].valid;
+        replace = false;
+        if (!g.testing)
+            g.file = g.slotFile(n);
+    }
+    void readSlots(bool validation = false) {
+        int latest = 0;
+        auto newest = fs::file_time_type::min();
+        for (int i = 0; i < 3; i++) {
+            auto path = g.slotFile(i, validation);
+            auto &slot = slots[i];
+            error_code err;
+            slot.exists = fs::exists(path, err);
+            slot.valid = slot.exists && g.readProfile(path, slot.profile);
+            if (slot.valid) {
+                auto stamp = fs::last_write_time(path, err);
+                if (!err && stamp > newest) {
+                    newest = stamp;
+                    latest = i;
+                }
+            }
+        }
+        selectSlot(latest);
+    }
     char name[44] = "루카";
     ImFont *kr = nullptr, *bold = nullptr, *serif = nullptr;
     ImDrawList *d = nullptr;
@@ -20,8 +53,8 @@ struct Interface {
         bold = fonts->AddFontFromFileTTF("C:/Windows/Fonts/malgunbd.ttf", 19);
         serif = fonts->AddFontFromFileTTF("C:/Windows/Fonts/palab.ttf", 30);
         check(kr && bold && serif, "Missing Windows fonts");
-        hasSave = !g.testing && g.load();
-        pending = g.hero;
+        if (!g.testing)
+            readSlots();
         g.hero = Profile{};
     }
     ImVec2 pt(float x, float y) { return {x * u, y * u}; }
@@ -94,6 +127,7 @@ struct Interface {
             diamond(x + 13, y + b / 2, 4, gold);
         text(x + a / 2, y + (b - 19) / 2 - 2, s, 18, bright ? 0x2c1c14 : active || over ? gold : white, .5f, bold);
         if (over && clicked) {
+            blockClick = true;
             g.sound.play("menu", .25f);
             return true;
         }
@@ -135,6 +169,12 @@ struct Interface {
             circle(x, y + r * .16f, r * .45f, white, 255, 2);
             circle(x, y + r * .23f, r * .28f, 0xff7377);
             rect(x - r * .18f, y - r * .59f, r * .36f, r * .31f, gold);
+        } else if (k == 7) {
+            for (int s : {-1, 1}) {
+                line(x, y - r * .34f, x + s * r * .44f, y + r * .27f, ice, 2);
+                diamond(x + s * r * .44f, y + r * .27f, r * .21f, white);
+            }
+            diamond(x, y - r * .34f, r * .25f, gold);
         } else {
             diamond(x, y, r * .61f, gold);
             diamond(x, y, r * .47f, ink);
@@ -154,8 +194,14 @@ struct Interface {
         d = ImGui::GetBackgroundDrawList();
     }
     void enter(bool resume) {
+        if (resume && !hasSave)
+            return;
+        if (!resume && slots[selected].exists && !replace) {
+            replace = true;
+            return;
+        }
         if (resume)
-            g.hero = pending;
+            g.hero = slots[selected].profile;
         else if (name[0])
             g.hero.name = name;
         g.health = float(g.maxHP());
@@ -165,6 +211,122 @@ struct Interface {
         g.sound.play("accept");
         g.save();
     }
+    void practice(bool start) {
+        g.setTrial(start);
+        if (start && name[0])
+            g.hero.name = name;
+        view.boom = -1;
+        view.photo = false;
+        hidden = replace = false;
+        mode = start ? Mode::Game : Mode::Create;
+        g.sound.play(start ? "accept" : "menu", .35f);
+    }
+    void editStyle() {
+        if (view.dressing || replace || g.trial.active || view.photo || g.dialog || g.room.playing)
+            return;
+        if (mode == Mode::Game && (!g.grounded || g.riding || g.rest > 0 || g.attack > 0 || g.evade > 0)) {
+            g.say("전투가 끝나면 탈것에서 내려 외모를 꾸밀 수 있습니다");
+            return;
+        }
+        if (mode != Mode::Create && mode != Mode::Game)
+            return;
+        view.preview = g.hero.style;
+        view.turntable = -.116f;
+        view.framing = 1.178f;
+        view.studioTime = 0;
+        portraitNoticeUntil = 0;
+        view.mood = 0;
+        view.dressing = true;
+        view.cleanPortrait = false;
+        g.sound.play("menu", .31f);
+    }
+    void closeStyle(bool apply) {
+        if (apply) {
+            g.hero.style = view.preview;
+            if (mode == Mode::Game)
+                g.save();
+        }
+        view.dressing = false;
+        view.cleanPortrait = false;
+        view.mood = 0;
+        view.boom = -1;
+        view.elevation = 0;
+        blockClick = true;
+        g.sound.play(apply ? "accept" : "menu", .29f);
+    }
+    void dresser() {
+        if (view.cleanPortrait || ImGui::IsKeyPressed(ImGuiKey_F12, false))
+            return;
+        auto &s = view.preview;
+        float cx = w * .5f, x = 62, b = w - 397, y = h * .5f - 265;
+        d->AddRectFilledMultiColor(pt(0, 0), pt(w, h * .25f), color(0x0a1123, 186), color(0x0a1123, 186), 0, 0);
+        d->AddRectFilledMultiColor(pt(0, h * .72f), pt(w, h), 0, 0, color(0x071020, 210), color(0x071020, 210));
+        text(64, 45, "S T A R F A L L", 30, gold, 0, serif);
+        text(66, 89, "외모 꾸미기", 23, pale, 0, bold);
+        text(w - 63, 47, format("{}   ·   {}", races[g.hero.race], jobs[g.hero.job]), 21, pale, 1, bold);
+        text(w - 63, 91, "F8   화면 표시       F12   초상화 저장", 17, gold, 1);
+        panel(x, y, 335, 516);
+        text(x + 167, y + 23, "머리 모양", 23, gold, .5f, bold);
+        ornament(x + 167, y + 68, 132);
+        for (int k = 0; k < 4; k++) {
+            if (button(x + 23, y + 94 + k * 52, 289, 43, haircuts[k], s.cut == k))
+                s.cut = k;
+        }
+        text(x + 167, y + 317, "머리 색상", 21, gold, .5f, bold);
+        auto dyeButton = [&](float x, float y, unsigned col, bool active) {
+            bool over = hot(x - 23, y - 23, 46, 46);
+            hover |= over;
+            circle(x, y, 21, ink);
+            circle(x, y, 19, col);
+            circle(x - 4, y - 6, 10, 0xfffdf3, 34);
+            circle(x, y, 21, active ? gold : over ? pale : 0x637085, 255, active ? 3.5f : 1.f);
+            if (active)
+                diamond(x, y + 24, 5, gold);
+            if (over && clicked) {
+                g.sound.play("menu", .25f);
+                return true;
+            }
+            return false;
+        };
+        for (int k = 0; k < 8; k++)
+            if (dyeButton(x + 66 + (k % 4) * 67, y + 380 + (k / 4) * 62, hairTones[k], s.color(g.hero.race) == k))
+                s.hair = k;
+        panel(b, y, 335, 516);
+        text(b + 167, y + 23, "눈동자 색상", 23, gold, .5f, bold);
+        ornament(b + 167, y + 68, 132);
+        for (int k = 0; k < 6; k++)
+            if (dyeButton(b + 85 + (k % 3) * 82, y + 112 + (k / 3) * 61, irisTones[k], s.iris == k))
+                s.iris = k;
+        if (button(b + 23, y + 221, 289, 45, s.diadem ? "머리 장식     착용" : "머리 장식     숨김", s.diadem))
+            s.diadem = !s.diadem;
+        ornament(b + 167, y + 297, 132);
+        text(b + 167, y + 320, "표정과 자세", 21, gold, .5f, bold);
+        for (int k = 0; k < 4; k++)
+            if (button(b + 21 + k % 2 * 151, y + 369 + k / 2 * 54, 141, 44,
+                       format("{}    {}", k + 1, expressions[k]), view.mood == k))
+                view.mood = k;
+        text(cx, h - 159, "드래그   회전       휠   확대와 축소       R   정면", 17, pale, .5f, bold);
+        if (button(cx - 266, h - 114, 141, 54, "Esc   취소")) {
+            closeStyle(false);
+            return;
+        }
+        if (button(cx - 112, h - 114, 148, 54, "기본 외모"))
+            s = Appearance{};
+        if (button(cx + 49, h - 114, 217, 54, mode == Mode::Create ? "새 여정에 적용" : "적용하고 저장", false,
+                   true)) {
+            closeStyle(true);
+            return;
+        }
+        if (view.studioTime < portraitNoticeUntil)
+            text(cx, h - 43,
+                 portraitSaved ? "초상화를 Saved 폴더에 저장했습니다" : "저장 실패 · Saved 폴더를 확인하세요", 17,
+                 portraitSaved ? gold : 0xff9287, .5f, bold);
+        else
+            text(cx, h - 43,
+                 mode == Mode::Create ? "저장된 캐릭터는 이어하기 후 F2로 꾸밀 수 있습니다"
+                                      : "표정과 자세는 촬영용이며 저장되지 않습니다",
+                 16, pale, .5f);
+    }
     void create() {
         auto &a = g.hero;
         float cx = w / 2, y = h / 2 - 210, x = 67, b = w - 415;
@@ -173,6 +335,10 @@ struct Interface {
         text(cx, 32, "S T A R F A L L", 48, gold, .5f, serif);
         ornament(cx, 95, 131);
         text(cx, 108, "바 람 의   서 약", 21, pale, .5f, bold);
+        if (!replace && button(x + 1, y - 72, 346, 52, "F2     외모 꾸미기")) {
+            editStyle();
+            return;
+        }
         panel(x, y, 348, 442);
         text(x + 174, y + 23, "여행자의 혈통", 24, gold, .5f, bold);
         ornament(x + 174, y + 66, 139);
@@ -225,16 +391,50 @@ struct Interface {
         ImGui::PopFont();
         ImGui::End();
         ImGui::PopStyleVar(2);
-        if (button(cx - 171, h - 130, 342, 52, replace ? "기존 여정 덮어쓰기" : "새 여정 시작", false, true)) {
-            if (!hasSave || replace)
-                enter(false);
-            else
-                replace = true;
+        float shelf = y + 458;
+        panel(b, shelf, 348, 127);
+        text(b + 174, shelf + 15, "봉인 수호자   ·   Lv. 8   ·   저장 안 함", 16, pale, .5f);
+        if (button(b + 24, shelf + 53, 300, 51, "F6     보스 전투 연습")) {
+            practice(true);
+            return;
         }
-        if (hasSave && button(cx - 171, h - 66, 342, 45, "이어하기    ·    " + pending.name))
-            enter(true);
-        if (!hasSave)
-            text(cx, h - 56, "캐릭터를 드래그해 회전할 수 있습니다", 16, pale, .5f);
+        panel(x, shelf, 348, 127);
+        for (int i = 0; i < 3; i++) {
+            auto &s = slots[i];
+            string label = s.valid ? format("{}   Lv.{}", i + 1, 1 + s.profile.xp / 140)
+                                   : format("{}   {}", i + 1, s.exists ? "오류" : "빈칸");
+            if (button(x + 14 + 108 * i, shelf + 17, 103, 40, label, i == selected))
+                selectSlot(i);
+        }
+        auto &slot = slots[selected];
+        auto &pending = slot.profile;
+        if (hasSave) {
+            d->PushClipRect(pt(x + 16, shelf + 60), pt(x + 332, shelf + 94), true);
+            text(x + 174, shelf + 66, pending.name, 19, gold, .5f, bold);
+            d->PopClipRect();
+            text(x + 174, shelf + 94, format("{}   ·   여정 {} / 16", jobs[pending.job], pending.quest), 16, pale,
+                 .5f);
+        } else {
+            text(x + 174, shelf + 79, slot.exists ? "저장 파일을 읽을 수 없습니다" : "비어 있는 저장 칸입니다", 17,
+                 pale, .5f);
+        }
+        if (replace) {
+            rect(cx - 196, h - 134, 392, 49, ink, 236, 4);
+            text(cx, h - 122, format("{}번 여정의 기록을 지우고 시작할까요?", selected + 1), 19, gold, .5f, bold);
+            if (button(cx - 172, h - 73, 166, 45, "취소"))
+                replace = false;
+            if (button(cx + 6, h - 73, 166, 45, "덮어쓰기", false, true))
+                enter(false);
+        } else {
+            if (button(cx - 171, h - 130, 342, 52,
+                       hasSave ? format("{}번 여정 이어하기", selected + 1) : "새 여정 시작", false, true))
+                enter(hasSave);
+            if (slot.exists) {
+                if (hasSave && button(cx - 171, h - 66, 342, 45, "이 칸에 새 여정 시작"))
+                    replace = true;
+            } else
+                text(cx, h - 56, "캐릭터를 드래그해 회전할 수 있습니다", 16, pale, .5f);
+        }
     }
     void bar(float x, float y, float width, float height, float value, unsigned top, unsigned bottom) {
         rect(x - 1, y - 1, width + 2, height + 2, 0x030816);
@@ -266,7 +466,7 @@ struct Interface {
             float q = sqrt(max(0.f, r * r - v * v));
             for (float i = -q; i < q; i += dr) {
                 float wx = i / s + center.x, wz = center.z - v / s;
-                unsigned c = floorY(wx, wz) < .4f     ? 0x468a9f
+                unsigned c = floorY(wx, wz) < .4f    ? 0x468a9f
                              : pathWidth(wx, wz) < 0 ? 0xe7ce8f
                              : wx > 45               ? 0x97826c
                                                      : 0x9eac6b;
@@ -289,22 +489,27 @@ struct Interface {
             if (o.key.starts_with("inn") || o.key.starts_with("tower"))
                 mark(o.pos, 0x89533c, 4.2f, true);
         }
-        if(!g.done()){
+        if (!g.done() || g.tracking() || g.hero.seeking) {
             g.guide();
-            V prev=g.hero.p;
-            for(V p:g.trail){
-                int n=max(1,int(ceil(dist(prev,p)*s/3)));
-                for(int j=0;j<n;j++){
-                    auto a=loc(mix(prev,p,float(j)/n)),b=loc(mix(prev,p,float(j+1)/n));
-                    if(sq(a.x-x)+sq(a.y-y)<sq(r-6)){
-                        line(a.x,a.y,b.x,b.y,0x46351e,4.6f,196);
-                        line(a.x,a.y,b.x,b.y,0xffec8b,2.3f,255);
+            V prev = g.hero.p;
+            for (V p : g.trail) {
+                int n = max(1, int(ceil(dist(prev, p) * s / 3)));
+                for (int j = 0; j < n; j++) {
+                    auto a = loc(mix(prev, p, float(j) / n)), b = loc(mix(prev, p, float(j + 1) / n));
+                    if (sq(a.x - x) + sq(a.y - y) < sq(r - 6)) {
+                        line(a.x, a.y, b.x, b.y, 0x46351e, 4.6f, 196);
+                        line(a.x, a.y, b.x, b.y,
+                             g.hero.seeking ? 0xdba9ff
+                             : g.tracking() ? 0x74ffce
+                                            : 0xffec8b,
+                             2.3f, 255);
                     }
                 }
-                prev=p;
+                prev = p;
             }
         }
-        for(int i=0;i<g.alliesCount();++i)mark(g.party[i].p,0x77f6f6,3.3f,true);
+        for (int i = 0; i < g.alliesCount(); ++i)
+            mark(g.party[i].p, 0x77f6f6, 3.3f, true);
         for (auto &e : g.enemies)
             if (g.visible(e) && e.hp > 0)
                 mark(e.p, 0xb73222, 3.28f);
@@ -313,6 +518,20 @@ struct Interface {
             if (v.length() * s > r - 11)
                 obj = center + v.unit() * ((r - 11) / s);
             mark(obj, 0xffdf45, 7, true);
+        }
+        if (g.pending() && !g.trial.active) {
+            V obj = g.contact().p, delta = flat(obj - center);
+            if (g.tracking() && delta.length() * s > r - 11)
+                obj = center + delta.unit() * ((r - 11) / s);
+            mark(obj, 0x54ffb9, 6, true);
+        }
+        if (!g.trial.active) {
+            for (auto hall : {Hall::Inn, Hall::Observatory}) {
+                V p = entrance(hall), delta = flat(p - center);
+                if (g.hero.seeking && hall == g.destination() && delta.length() * s > r - 12)
+                    p = center + delta.unit() * ((r - 12) / s);
+                mark(p, 0xcf9eff, g.hero.seeking && hall == g.destination() ? 8 : 5, true);
+            }
         }
         circle(x, y, r, gold, 255, 1.86f);
         text(x, y - r - 15, "N", 19, gold, .5f, serif);
@@ -323,37 +542,169 @@ struct Interface {
                                  pt(p.x + b.x * t, p.y - b.z * t), color(t > 10 ? ink : white));
     }
 
+    void hallHud() {
+        float cx = w * .5f;
+        auto &r = g.room;
+        panel(30, 30, 343, 91);
+        text(54, 43, hallName(r.id), 23, gold, 0, bold);
+        text(54, 81, r.inn() ? "해오름 마을    ·    난롯가" : "아스텔 왕성    ·    별의 악기", 17, pale);
+        if (!r.playing) {
+            rect(w - 296, 33, 267, 68, ink, 198, 4);
+            text(w - 164, 39, "J   밖으로    P   사진    F2   외모", 17, white, .5f, bold);
+            text(w - 164, 69, "H    실내 조작 안내", 16, pale, .5f);
+        }
+        auto score = [&](float y) {
+            for (int n = 0; n < 5; n++) {
+                float x = cx + (n - 2) * 78;
+                int k = melody[n];
+                bool active = r.listening() ? n == r.next - 1 : n == r.played;
+                bool done = !r.listening() && n < r.played;
+                if (n < 4)
+                    line(x + 24, y, x + 54, y, brass, 2);
+                circle(x, y, active ? 29 : 24, ink, 248);
+                circle(x, y, active ? 29 : 24, done ? 0x74ffc7 : tones[k - 1], 255, active ? 4 : 2);
+                if (done)
+                    diamond(x, y + 33, 4, 0x74ffc7);
+                text(x, y - 16, to_string(k), 26, tones[k - 1], .5f, bold);
+            }
+        };
+        if (r.playing) {
+            panel(cx - 263, 27, 526, 139);
+            text(cx, 41,
+                 r.listening() ? "다섯 음을 들어 보세요"
+                 : r.wrong > 0 ? "어긋난 음입니다   ·   처음부터 다시"
+                               : "별고래의 노래",
+                 22, r.wrong > 0 ? 0xffaf9c : gold, .5f, bold);
+            score(111);
+            rect(cx - 297, h - 165, 594, 149, ink, 218, 6);
+            for (int i = 0; i < 4; i++) {
+                float x = cx + (i - 1.5f) * 114, y = h - 146;
+                bool over = hot(x - 51, y, 102, 68);
+                hover |= over;
+                unsigned hue = tones[i];
+                rect(x - 51, y, 102, 68, hue, r.key == i + 1 && r.flash > 0 ? 146 : over ? 97 : 41, 5);
+                box(x - 51, y, 102, 68, hue, 2);
+                diamond(x - 26, y + 34, 9, hue);
+                text(x + 9, y + 15, to_string(i + 1), 27, white, .5f, bold);
+            }
+            text(cx, h - 62,
+                 r.listening() ? "연주를 들은 뒤 차례대로 누르세요"
+                               : "1 ~ 4   또는 클릭      Space   다시 듣기      F   그만두기",
+                 17, white, .5f);
+        } else if (r.wake > 0) {
+            panel(cx - 290, h - 161, 580, 106);
+            text(cx, h - 147, r.earned ? "별고래의 노래   ·   75골드 획득" : "별고래의 노래    ·    연주 완성", 23,
+                 gold, .5f, bold);
+            text(cx, h - 104, "K    별고래 부르기 또는 돌려보내기", 18, ice, .5f);
+        } else if (r.inn() && r.listening()) {
+            panel(cx - 264, h - 196, 528, 151);
+            text(cx, h - 181, "난롯가의 선율", 21, gold, .5f, bold);
+            score(h - 107);
+        } else {
+            string hint;
+            if (r.inn())
+                hint = r.inReach() ? "F    난롯가에서 쉬며 선율 듣기" : "벽난로 앞으로 걸어가세요";
+            else if (!g.hero.song)
+                hint = "노을사슴 여관에서 선율을 배워 오세요";
+            else
+                hint = r.inReach() ? "F    수정으로 연주하기" : "네 개의 수정 앞으로 걸어가세요";
+            if (g.toastTime > 0)
+                hint = g.toast;
+            panel(cx - 301, h - 145, 602, 97);
+            text(cx, h - 130, hint, 21, gold, .5f, bold);
+            text(cx, h - 92,
+                 r.inn() && g.hero.song == 1 ? "J    밖으로 나가 보라색 길을 따라 왕립 천문대로"
+                                             : "W A S D    이동      우클릭 드래그    시점 회전",
+                 17, pale, .5f);
+        }
+    }
     void hud() {
+        if (g.room.inside()) {
+            hallHud();
+            return;
+        }
         auto &a = g.hero;
         auto &q = g.quest();
         float cx = w * .5f;
         auto project = [&](V p) { return view.scene.project(p, w, h); };
+        if (g.flinch > 0 || g.dodgeCue > 0) {
+            bool cool = g.dodgeCue > 0;
+            auto tone =
+                color(cool ? 0x23d4f8 : 0xb51b17, int(132 * sat(cool ? g.dodgeCue * 1.24f : g.flinch * 3)));
+            d->AddRectFilledMultiColor(pt(0, 0), pt(w * .15f, h), tone, 0, 0, tone);
+            d->AddRectFilledMultiColor(pt(w * .85f, 0), pt(w, h), 0, tone, tone, 0);
+        }
+        if (g.portrait()) {
+            float y = h - 221;
+            rect(0, 0, w, 37, 0x050c18, 232);
+            d->AddRectFilledMultiColor(pt(0, y - 91), pt(w, h), 0, 0, color(ink, 249), color(ink, 249));
+            panel(cx - 452, y, 904, 184);
+            text(cx - 412, y + 22, g.merchant ? g.contact().name : q.who, 24, gold, 0, bold);
+            text(cx + 410, y + 25, g.merchant ? "별맞이 잔치   ·   배달" : q.title, 17, pale, 1);
+            line(cx - 414, y + 60, cx + 414, y + 60, brass, 1, 174);
+            text(cx - 412, y + 82, g.merchant ? g.contact().speech : q.line, 20, white);
+            if (button(cx + 203, y + 85, 210, 49, g.merchant ? string("E   ") + g.contact().accept : "F    확인",
+                       false, true))
+                g.interact();
+            text(cx + 410, y + 145, "Esc   대화 닫기", 14, pale, 1);
+            return;
+        }
+        if (g.pending() && !g.dialog) {
+            V pos = g.contact().p;
+            float distance = dist(a.p, pos);
+            if (g.tracking() || distance < 13) {
+                auto pt = project(pos + V{0, 2.99f, 0});
+                if (pt.x > 140 && pt.x < w - 140 && pt.y > 125 && pt.y < h - 183)
+                    text(pt.x, pt.y, format("{}    {} m", g.contact().name, int(distance)), 17, 0x83ffcd, .5f,
+                         bold);
+            }
+        }
         for (auto &e : g.enemies)
-            if (g.visible(e) && e.hp > 0 && dist(e.p, a.p) < 24) {
+            if (g.visible(e) && e.hp > 0 && dist(e.p, a.p) < 24 &&
+                g.world.sight(view.scene.pos(), e.p + V{0, e.type == 2 ? 3.f : 1.21f, 0})) {
                 auto pos = project(e.p + V{0, e.type == 2 ? 6.18f : 1.63f, 0});
                 float width = e.type == 2 ? 230.f : 88.f;
-                if(e.type!=2||g.target<0){
-                text(pos.x, pos.y - 22,
-                     e.type == 2 ? "봉인 수호자"
-                     : e.type    ? "가시 짐승"
-                                 : "멧돼지",
-                     16, 0xffb6a2, .5f, bold);
-                bar(pos.x - width / 2, pos.y, width, 6, e.hp / e.maxhp, 0xff7757, 0xb42a30);
+                if (e.type != 2 || g.target < 0) {
+                    text(pos.x, pos.y - 22,
+                         e.type == 2 ? "봉인 수호자"
+                         : e.type    ? "가시 짐승"
+                                     : "멧돼지",
+                         16, 0xffb6a2, .5f, bold);
+                    bar(pos.x - width / 2, pos.y, width, 6, e.hp / e.maxhp, 0xff7757, 0xb42a30);
                 }
-                if (e.wind > 0) {
+                if (e.type != 2 && e.wind > 0) {
+                    bool quick = e.wind <= .22f;
+                    bar(pos.x - width / 2, pos.y + 8, width, 4, 1 - e.wind / .56f, quick ? 0x80fff2 : gold,
+                        quick ? 0x35bdc4 : 0xff8a21);
+                }
+                if (e.type == 2 && e.wind > 0) {
                     rect(cx - 143, 102, 286, 43, 0x311221, 218, 4);
-                    text(cx,109,e.comet?"낙성   ·   보라색 원 이탈":"대지 강타   ·   Q 회피",20,
-                         e.comet?0xffb3e8:0xffbe84,.5f,bold);
-                    bar(cx-141,140,282,4,1-e.wind/1.26f,gold,e.comet?0xe144bb:0xff4619);
+                    bool quick = e.wind <= .22f && dist(e.strike, a.p) < e.blast() && g.dodge <= 0;
+                    text(cx, 109,
+                         quick     ? "Q    지금 회피"
+                         : e.comet ? "낙성   ·   보라색 원 이탈"
+                                   : "대지 강타   ·   Q 회피",
+                         20,
+                         quick     ? 0x71fff4
+                         : e.comet ? 0xffb3e8
+                                   : 0xffbe84,
+                         .5f, bold);
+                    bar(cx - 141, 140, 282, 4, 1 - e.wind / 1.26f, gold, e.comet ? 0xe144bb : 0xff4619);
                 }
             }
         for (auto &n : g.numbers) {
             auto p = project(n.p);
-            text(p.x, p.y - n.age * 82, n.text, 29, n.color, .5f, serif, int(255 * sat((.84f - n.age) * 3)));
+            float side = array<int, 5>{0, -1, 1, -2, 2}[n.lane] * (58 + 24 * n.age);
+            float size = (n.text.ends_with('!') ? 38.f : 26.f) + 8 * sat(1 - n.age * 8);
+            text(p.x + side, p.y - n.age * 82 + (n.lane % 2) * 18, n.text, size, n.color, .5f, serif,
+                 int(255 * sat((.84f - n.age) * 3)));
         }
         for (int j = 0; j < g.alliesCount(); j++) {
-            if(view.obscuresPlayer(g.party[j].p,2)||dist(g.party[j].p,view.scene.pos())<1.25f)continue;
-            auto p = project(g.party[j].p + V{0, 2.27f, 0});
+            bool mounted = g.party[j].mounted;
+            if (view.obscuresPlayer(g.party[j].p, mounted ? 2.8f : 2.f) ||
+                dist(g.party[j].p, view.scene.pos()) < (mounted ? 2.15f : 1.25f))
+                continue;
+            auto p = project(g.party[j].p + V{0, mounted ? 3.05f : 2.27f, 0});
             text(p.x, p.y, allies[j], 15, ice, .5f, bold);
         }
         if (!g.done() && !g.dialog) {
@@ -373,7 +724,9 @@ struct Interface {
         }
         panel(64, 32, 261, 78);
         crest(61, 70, 41, rgbColor());
+        d->PushClipRect(pt(110, 38), pt(219, 68), true);
         text(115, 40, a.name, 19, pale, 0, bold);
+        d->PopClipRect();
         text(309, 42, jobs[a.job], 15, gold, 1);
         bar(111, 69, 199, 14, g.health / g.maxHP(), 0x9fd953, 0x368148);
         bar(111, 88, 199, 10, g.mana / 100, 0x55caff, 0x3555b8);
@@ -387,16 +740,31 @@ struct Interface {
             box(58, y, 162, 42, brass);
             crest(51, y + 20, 22, dyes[i + 1]);
             text(87, y + 3, allies[i], 16, ice, 0, bold);
-            text(205, y + 6, array<string, 3>{"기사", "술사", "추적자"}[i], 13, pale, 1);
+            auto &f = g.party[i];
+            text(205, y + 6,
+                 f.hp <= 0   ? "전투 불능"
+                 : f.fleeing ? "대피"
+                 : f.mounted ? "탑승"
+                             : array<string, 3>{"기사", "술사", "추적자"}[i],
+                 13, f.fleeing ? gold : pale, 1);
             bar(86, y + 27, 120, 7, g.party[i].hp / 100, 0x8bcf69, 0x348958);
+        }
+        if (g.alliesCount()) {
+            float yy = 137 + 54 * g.alliesCount();
+            rect(31, yy, 188, 33, ink, 195, 4);
+            text(44, yy + 5, format("G    대형   ·   {}", orders[a.formation]), 16, gold, 0, bold);
         }
         map(w - 134, 137, 100, false);
         rect(w - 232, 228, 196, 32, ink, 236, 5);
         box(w - 232, 228, 196, 32, brass);
         text(w - 134, 232, g.zone(), 17, gold, .5f, bold);
         float x = w - 309, y = 297;
-        d->AddRectFilledMultiColor(pt(x-41,y-12),pt(w,y+133),color(ink,118),color(ink,183),color(ink,116),color(ink,39));
-        text(x, y, format("여정   {0:02} / 16", min(a.quest + 1, 16)), 17, gold, 0, bold);
+        d->AddRectFilledMultiColor(pt(x - 41, y - 12), pt(w, y + 133), color(ink, 118), color(ink, 183),
+                                   color(ink, 116), color(ink, 39));
+        text(x, y,
+             g.trial.active ? format("전투 연습     {:.1f}초", g.trial.time)
+                            : format("여정   {0:02} / 16", min(a.quest + 1, 16)),
+             17, gold, 0, bold);
         line(x, y + 29, w - 28, y + 29, brass, 1.5f);
         diamond(x + 3, y + 29, 3, gold);
         text(x, y + 39, g.done() ? "왕국의 별지기" : q.title, 21, pale, 0, bold);
@@ -407,27 +775,88 @@ struct Interface {
             text(x, y + 103, "R  탑승    T  탈것 교체", 16, gold);
         if (a.quest == 14 && a.p.x > 40)
             text(x, y + 103, "M  마을 거점으로 이동", 16, gold);
+        if (g.trial.active) {
+            rect(x - 15, y + 121, 304, 119, ink, 195, 5);
+            text(x, y + 133, format("완벽 회피   {}      3연타   {}", g.trial.perfect, g.trial.finishers), 17, ice,
+                 0, bold);
+            text(x, y + 172, "1    길게 눌러 연속 공격", 16, pale);
+            text(x, y + 204, "Q    강타 직전 회피", 16, pale);
+        } else if (g.pending()) {
+            rect(x - 15, y + 139, 302, g.tracking() ? 74 : 37, ink, 174, 5);
+            text(x, y + 146, format("V    별맞이 잔치   ·   {} / 3", a.delivery), 16, 0x8af4c9, 0, bold);
+            if (g.tracking())
+                text(x, y + 178, format("{}   {} m", g.contact().delivery, int(dist(a.p, g.contact().p))), 16,
+                     pale);
+        }
+        float nextLine = y + (g.pending() ? (g.tracking() ? 223 : 184) : 139);
+        if (!g.trial.active && g.target < 0) {
+            rect(x - 15, nextLine, 302, a.seeking ? 72 : 37, ink, 185, 4);
+            text(x, nextLine + 7,
+                 a.song == 2 && !a.seeking ? (a.whale ? "K    별고래 돌려보내기" : "K    별고래 부르기")
+                                           : format("J    별고래의 노래   ·   {} / 2", a.song),
+                 16, 0xdec2ff, 0, bold);
+            if (a.seeking)
+                text(x, nextLine + 37,
+                     format("{}    {} m", hallName(g.destination()), int(dist(a.p, entrance(g.destination())))),
+                     16, pale);
+            nextLine += a.seeking ? 81 : 46;
+        }
+        if (g.celebrates()) {
+            float sy = nextLine;
+            rect(x - 15, sy, 302, 37, ink, 178, 4);
+            text(x, sy + 7,
+                 g.festival.active()
+                     ? format("별맞이 잔치   ·   {}초", int(ceil(Festival::duration - g.festival.age)))
+                     : "F9    별맞이 잔치 다시 보기",
+                 16, gold, 0, bold);
+        }
         if (g.target >= 0) {
             auto &e = g.enemies[g.target];
             panel(cx - 172, 29, 344, 58);
-            text(cx, 35, e.type == 2 ? (e.enraged()?"봉인 수호자  ·  격노":"봉인 수호자") : e.type ? "가시 짐승" : "멧돼지", 19, 0xffc88b, .5f, bold);
-            text(cx+148,37,format("{}%",int(ceil(100*e.hp/e.maxhp))),16,pale,1,bold);
+            text(cx, 35,
+                 e.type == 2 ? (e.enraged() ? "봉인 수호자  ·  격노" : "봉인 수호자")
+                 : e.type    ? "가시 짐승"
+                             : "멧돼지",
+                 19, 0xffc88b, .5f, bold);
+            text(cx + 148, 37, format("{}%", int(ceil(100 * e.hp / e.maxhp))), 16, pale, 1, bold);
             bar(cx - 151, 64, 302, 10, e.hp / e.maxhp, 0xff6e51, 0xa61c26);
         }
-        if (g.toastTime > 0&&g.enemies.back().wind<=0)
+        if (!g.dialog && (g.counter > 0 || g.dodgeCue > 0)) {
+            rect(cx - 169, h - 216, 338, 48, 0x07283d, 230, 5);
+            text(cx, h - 209,
+                 g.dodgeCue > 0 ? "완벽 회피    ·    마력 +20"
+                                : format("반격    피해 +60%    {:.1f}초", g.counter),
+                 21, 0x88fff3, .5f, bold);
+            bar(cx - 166, h - 171, 332, 3, g.counter / 3, 0x9bfff1, 0x3cb2c9);
+        }
+        if (g.chainTime > 0 && !g.dialog && !g.usable() && !g.canTrade()) {
+            for (int j = 0; j < 3; j++) {
+                float px = cx + (j - 1) * 32;
+                diamond(px, h - 134, 12, ink);
+                diamond(px, h - 134, 9, j < g.chain ? g.chain == 3 ? 0x8bffef : gold : 0x566b82);
+            }
+            bar(cx - 56, h - 117, 112, 3, g.chainTime / 1.18f, gold, brass);
+        }
+        if (g.toastTime > 0 && g.enemies.back().wind <= 0)
             text(cx, 111, g.toast, 26, gold, .5f, bold, int(255 * sat(g.toastTime * 1.44f)));
         for (int i = 0; i < int(g.log.size()); i++)
             text(28, h - 107 - (g.log.size() - 1 - i) * 23, g.log[i], 15, i + 1 == g.log.size() ? pale : 0xd5d6c7);
-        text(28, h - 56, "우클릭 드래그  시점     H  조작법", 16, white, 0, bold);
-        text(w - 31, h - 56, "B  가방      M  지도      P  사진", 16, white, 1, bold);
+        text(28, h - 56,
+             g.trial.active ? "우클릭 드래그  시점     H  조작법"
+                            : "우클릭 드래그  시점     H  조작법     F2  외모",
+             16, white, 0, bold);
+        text(w - 31, h - 56,
+             g.trial.active ? "G  대형      P  사진      Esc  연습 메뉴" : "B  가방      M  지도      P  사진", 16,
+             white, 1, bold);
         float left = cx - 236;
         panel(left - 16, h - 105, 504, 78);
         for (int i = 0; i < 7; i++) {
             float xx = left + 31 + i * 68.f, yy = h - 66;
-            icon(i, xx, yy, 28);
+            bool order = i == 6 && g.trial.active;
+            icon(order ? 7 : i, xx, yy, 28);
             constexpr const char *keys[] = {"1", "2", "3", "4", "5", "Q", "R"};
             rect(xx - 27, yy - 27, 17, 18, ink, 231);
-            text(xx - 18, yy - 28, keys[i], 15, pale, .5f, bold);
+            text(xx - 18, yy - 28, order ? "G" : keys[i], 15, pale, .5f, bold);
             float wait = i < 4 ? g.cd[i] : i == 5 ? g.dodge : 0;
             if (wait > 0) {
                 rect(xx - 27, yy - 27, 54, 54, ink, 178);
@@ -440,17 +869,52 @@ struct Interface {
                                : i == 4 ? "생명 물약"
                                : i == 5 ? "회피"
                                         : mounts[a.mount];
-                rect(xx - 78, yy - 85, 156, 36, ink, 224, 4);
-                text(xx, yy - 81, label, 17, gold, .5f, bold);
+                constexpr const char *tips[][3] = {
+                    {"가까운 적을 대검으로 공격", "적 앞으로 돌진해 주변을 공격",
+                     "빛의 기둥으로 넓은 범위를 공격"},
+                    {"별빛을 발사해 먼 적을 공격", "일반 적의 이동 속도를 2.3초간 감소",
+                     "별을 떨어뜨려 넓은 범위를 공격"},
+                    {"먼 적에게 빠르게 화살을 발사", "폭발로 표적 주변까지 공격", "회오리로 넓은 범위를 공격"}};
+                string detail = i < 3         ? tips[a.job][i]
+                                : i == 3      ? "체력 86 회복 및 동료 전원 부활"
+                                : i == 4      ? "물약 1개를 사용해 체력 95 회복"
+                                : i == 5      ? "이동 방향으로 회피 · 제자리에서 후퇴"
+                                : a.quest < 4 ? "목동의 의뢰 완료 후 사용 가능"
+                                              : "탑승 또는 하차 · T로 탈것 변경";
+                if (order) {
+                    label = format("동료 지시  ·  {}", orders[a.formation]);
+                    detail = format("클릭하면 {} 대형으로 변경", orders[(a.formation + 1) % 3]);
+                }
+                int prompts = int(g.usable()) + int(g.canTrade()) + int(g.nearby() != Hall::Outside);
+                float tipY = yy - (prompts                            ? 196.f + 49.f * (prompts - 1)
+                                   : g.counter > 0 || g.chainTime > 0 ? 196.f
+                                                                      : 129.f);
+                panel(xx - 168, tipY, 336, 77);
+                if (i < 4)
+                    label += format("    ·    마력 {}", array<int, 4>{0, 17, 33, 26}[i]);
+                text(xx, tipY + 10, label, 18, gold, .5f, bold);
+                text(xx, tipY + 41, detail, 16, pale, .5f);
             }
         }
         bar(cx - 251, h - 18, 502, 5, (a.xp % 140) / 140.f, 0xf5ce63, 0xb36c24);
+        if (g.nearby() != Hall::Outside) {
+            float y0 = h - 174 - (int(g.usable()) + int(g.canTrade())) * 49;
+            rect(cx - 166, y0, 332, 45, ink, 229, 4);
+            box(cx - 166, y0, 332, 45, 0xdfb5ff);
+            text(cx, y0 + 9, format("J     {}    들어가기", hallName(g.nearby())), 19, 0xe2c5ff, .5f, bold);
+        }
+        if (g.canTrade() && !g.dialog) {
+            float sy = h - (g.usable() ? 223.f : 174.f);
+            rect(cx - 153, sy, 306, 45, ink, 225, 4);
+            box(cx - 153, sy, 306, 45, 0x71e6bb);
+            text(cx, sy + 9, string("E     ") + g.contact().name + "    배달", 19, 0x8bf8cb, .5f, bold);
+        }
         if (g.usable() && !g.dialog) {
             rect(cx - 148, h - 174, 296, 45, ink, 215, 4);
             box(cx - 148, h - 174, 296, 45);
             text(cx, h - 165, "F     " + q.who + "    " + (q.kind == Talk ? "대화" : "조사"), 19, pale, .5f, bold);
         }
-        if (g.dialog) {
+        if (g.dialog && !g.portrait()) {
             panel(cx - 346, h - 312, 692, 178);
             text(cx - 317, h - 294, q.who, 22, gold, 0, bold);
             text(cx - 317, h - 249, q.line, 19);
@@ -463,6 +927,34 @@ struct Interface {
         float cx = w / 2, cy = h / 2;
         auto &a = g.hero;
         rect(0, 0, w, h, 0x050d1b, 139);
+        if (g.trial.active && mode == Mode::Pause) {
+            const auto &t = g.trial;
+            panel(cx - 315, cy - 274, 630, 548);
+            text(cx, cy - 241, "전 투   연 습", 18, ice, .5f, bold);
+            text(cx, cy - 197,
+                 t.result > 0   ? "수호자 격파"
+                 : t.result < 0 ? "여행자 쓰러짐"
+                                : "잠시 쉬어가기",
+                 32, gold, .5f, bold);
+            ornament(cx, cy - 142, 260);
+            text(cx, cy - 111, format("{}     ·     {:.1f}초", jobs[a.job], t.time), 20, pale, .5f, bold);
+            for (int i = 0; i < 3; i++) {
+                float x = cx + (i - 1) * 176;
+                rect(x - 82, cy - 60, 164, 85, 0x203347, 188, 4);
+                text(x, cy - 51, array<string, 3>{"직접 준 피해", "완벽 회피", "3연타"}[i], 16, ice, .5f);
+                text(x, cy - 23, to_string(array<int, 3>{t.damage, t.perfect, t.finishers}[i]), 30, gold, .5f,
+                     serif);
+            }
+            if (!t.result && button(cx - 208, cy + 51, 416, 48, "계속하기"))
+                mode = Mode::Game;
+            if (t.result)
+                text(cx, cy + 62, "연습 결과는 여정에 저장되지 않습니다", 17, pale, .5f);
+            if (button(cx - 208, cy + 114, 416, 50, "F6    다시 도전", false, true))
+                practice(true);
+            if (button(cx - 208, cy + 178, 416, 49, "캐릭터 선택으로 돌아가기"))
+                practice(false);
+            return;
+        }
         if (mode == Mode::Map) {
             panel(cx - 507, cy - 367, 1014, 734);
             map(cx - 161, cy + 12, 304, true);
@@ -479,32 +971,75 @@ struct Interface {
                     mode = Mode::Game;
                 }
             }
-            line(cx+168,cy+132,cx+187,cy+132,gold,3);
-            text(cx+198,cy+120,"목표까지 가는 길",17,gold);
-            diamond(cx+177,cy+162,7,0xffdf45);
-            text(cx+198,cy+150,"현재 목표",17);
-            diamond(cx+177,cy+192,6,ice);
-            text(cx+198,cy+180,"파티원",17);
-            circle(cx+177,cy+222,5,0xee6655);
-            text(cx+198,cy+210,"적",17);
+            line(cx + 168, cy + 132, cx + 187, cy + 132, a.seeking ? 0xdba9ff : g.tracking() ? 0x54ffb9 : gold, 3);
+            text(cx + 198, cy + 120, "목표까지 가는 길", 17, gold);
+            diamond(cx + 177, cy + 162, 7, 0xffdf45);
+            text(cx + 198, cy + 150, "현재 목표", 17);
+            diamond(cx + 177, cy + 192, 6, ice);
+            text(cx + 198, cy + 180, "파티원", 17);
+            circle(cx + 177, cy + 222, 5, 0xee6655);
+            text(cx + 198, cy + 210, "적", 17);
+            diamond(cx + 177, cy + 249, 6, 0x54ffb9);
+            text(cx + 198, cy + 237, "배달 목적지", 17);
+            diamond(cx + 177, cy + 278, 6, 0xcf9eff);
+            text(cx + 198, cy + 266, "J    여관과 천문대", 17, 0xdec2ff);
         } else {
             panel(cx - 317, cy - 300, 634, 600);
             ornament(cx, cy - 206, 254);
-            if (mode == Mode::Help) {
+            if (mode == Mode::Help && g.room.inside()) {
+                text(cx, cy - 269, "별고래의 노래", 28, gold, .5f, bold);
+                const char *lines[] = {"여관 난롯가에서 F로 쉬며 다섯 음을 배웁니다.",
+                                       "왕립 천문대의 수정 앞으로 가서 F를 누르세요.",
+                                       "선율이 끝나면 1 ~ 4 키나 화면의 버튼으로 연주합니다.",
+                                       "Space로 다시 듣고 F로 연주를 끝낼 수 있습니다.",
+                                       "처음 완성하면 별고래와 75골드를 받습니다.",
+                                       "K를 눌러 별고래를 부르거나 돌려보내세요.",
+                                       "W A S D    이동      우클릭 드래그    시점 회전",
+                                       "P    사진      J    밖으로 나가기",
+                                       "실내에서 저장한 여정은 건물 앞에서 이어집니다."};
+                for (int i = 0; i < 9; i++)
+                    text(cx, cy - 183 + 41 * i, lines[i], 18, i == 4 ? gold : pale, .5f);
+            } else if (mode == Mode::Help && g.trial.active) {
+                text(cx, cy - 269, format("{}   ·   보스 전투 연습", jobs[a.job]), 28, gold, .5f, bold);
+                auto row = [&](int n, string name, string detail) {
+                    float y = cy - 181 + n * 32.f;
+                    text(cx - 274, y, name, 17, gold);
+                    text(cx - 62, y, detail, 17);
+                };
+                row(0, "W A S D   /   Shift", "이동   /   달리기");
+                row(1, "우클릭 드래그   /   휠", "시점 회전   /   거리 조절");
+                row(2, format("1     {}", skillNames[a.job][0]), "길게 눌러 3연타   ·   마지막 타격 +48%");
+                row(3, format("2     {}", skillNames[a.job][1]),
+                    array<const char *, 3>{"적에게 돌진한 뒤 주변 공격", "냉기 공격   ·   수호자는 감속에 면역",
+                                           "표적 주변에 폭발 피해"}[a.job]);
+                row(4, format("3     {}", skillNames[a.job][2]), "넓은 범위에 피해   ·   마력 33");
+                row(5, format("4     {}", skillNames[a.job][3]), "체력 86 회복   ·   동료 전원 부활");
+                row(6, "5     생명 물약", "체력 95 회복   ·   연습마다 3개 지급");
+                row(7, "Q    완벽 회피", "공격 직전 0.22초 안에 회피하면 마력 +20");
+                row(8, "완벽 회피 후 반격", "3초 안에 적중한 공격 한 번에 피해 +60%");
+                row(9, "G    동료 지시", "균형   /   집중 공격   /   집결");
+                row(10, "P   /   F8   /   F12", "사진 모드   /   화면 표시   /   촬영");
+                row(11, "Esc   /   H", "연습 메뉴   /   조작 안내");
+            } else if (mode == Mode::Help) {
                 text(cx, cy - 269, "조작 안내", 28, gold, .5f, bold);
-                const char *controls[][2] = {{"W A S D   /   Shift", "이동   /   달리기"},
-                                             {"우클릭 드래그   /   휠", "시점 회전   /   거리 조절"},
-                                             {"F   /   Tab", "상호작용   /   대상 전환"},
-                                             {"좌클릭 또는 1   /   2 · 3 · 4", "기본 공격   /   전투 기술과 회복"},
-                                             {"Q   /   5", "회피   /   생명 물약"},
-                                             {"Space   /   공중에서 Space", "점프   /   활공 전환"},
-                                             {"R   /   T", "탑승 및 하차   /   탈것 교체"},
-                                             {"B   /   M", "가방과 강화   /   지도와 거점 이동"},
-                                             {"P   /   F10   /   F12", "사진 모드   /   시간 전환   /   촬영"},
-                                             {"Esc   /   H", "일시 정지   /   조작 안내"}};
-                for (int i = 0; i < 10; i++) {
-                    text(cx - 275, cy - 174 + i * 37, controls[i][0], 17, gold);
-                    text(cx + 3, cy - 174 + i * 37, controls[i][1], 17);
+                const char *controls[][2] = {
+                    {"W A S D   /   Shift", "이동   /   달리기"},
+                    {"우클릭 드래그   /   휠", "시점 회전   /   거리 조절"},
+                    {"F   /   Tab", "상호작용   /   대상 전환"},
+                    {"좌클릭 또는 1   /   2 · 3 · 4", "기본 공격   /   전투 기술과 회복"},
+                    {"Q   /   5", "회피   /   생명 물약"},
+                    {"Space   /   공중에서 Space", "점프   /   활공 전환"},
+                    {"R   /   T", "탑승 및 하차   /   탈것 교체"},
+                    {"G", "동료 대형과 전투 지시 변경"},
+                    {"E   /   V   /   F9", "배달 대화   /   길 안내   /   잔치"},
+                    {"B   /   M", "가방과 강화   /   지도와 거점 이동"},
+                    {"P   /   F8   /   F10   /   F12", "사진   /   화면 표시   /   시간   /   촬영"},
+                    {"J   /   K", "실내 길 안내 및 입장   /   별고래"},
+                    {"F2   /   사진 모드의 1 ~ 4", "외모 꾸미기   /   표정과 자세"},
+                    {"Esc   /   H", "일시 정지   /   조작 안내"}};
+                for (int i = 0; i < int(size(controls)); i++) {
+                    text(cx - 275, cy - 182 + i * 28, controls[i][0], 17, gold);
+                    text(cx + 3, cy - 182 + i * 28, controls[i][1], 17);
                 }
             } else if (mode == Mode::Bag) {
                 text(cx, cy - 269, "여행 가방", 28, gold, .5f, bold);
@@ -524,6 +1059,8 @@ struct Interface {
                 icon(4, cx - 230, cy + 87, 36);
                 text(cx - 164, cy + 57, format("생명 물약   × {}", a.potions), 22, gold);
                 text(cx - 164, cy + 94, "생명력 95 회복", 17);
+                if (a.bread > 0 && button(cx - 264, cy + 131, 279, 42, format("별빵 × {}    모두 회복", a.bread)))
+                    g.eat();
                 if (button(cx + 77, cy + 126, 192, 45, "구입    15 G") && a.coins >= 15) {
                     a.coins -= 15;
                     a.potions++;
@@ -537,10 +1074,13 @@ struct Interface {
                     mode = Mode::Help;
                 if (button(cx - 186, cy - 31, 372, 51, g.sound.muted ? "소리 켜기" : "소리 끄기")) {
                     g.sound.muted = !g.sound.muted;
-                    g.sound.update(a.p);
+                    g.sound.update(a.p, g.room.id);
                 }
-                if (button(cx - 186, cy + 37, 372, 51, "마을로 귀환")) {
-                    g.travel(land(0, 0));
+                if (button(cx - 186, cy + 37, 372, 51, g.room.inside() ? "밖으로 나가기" : "마을로 귀환")) {
+                    if (g.room.inside())
+                        g.leaveHall();
+                    else
+                        g.travel(land(0, 0));
                     mode = Mode::Game;
                 }
                 if (button(cx - 186, cy + 105, 372, 51, "저장 후 종료"))
@@ -555,12 +1095,17 @@ struct Interface {
     }
     void draw() {
         begin();
+        if (view.dressing) {
+            dresser();
+            return;
+        }
         if (mode == Mode::Create)
             create();
         else if (!view.photo) {
-            if (mode == Mode::Game)
-                hud();
-            else
+            if (mode == Mode::Game) {
+                if (!hidden || g.dialog)
+                    hud();
+            } else
                 menu();
         }
     }

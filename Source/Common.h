@@ -158,7 +158,7 @@ struct Meshes {
 };
 struct Scene {
     Mofura::Renderer::Matrix4 vp, lv;
-    XMFLOAT4 eye, sun, right, up, fwd, frame, lights[8]{};
+    XMFLOAT4 eye, sun, right, up, fwd, frame, lights[8]{}, feet{};
     V pos() const { return {eye.x, eye.y, eye.z}; }
     V forward() const { return {fwd.x, fwd.y, fwd.z}; }
     void camera(V p, V target, V focus, float t, float day, float angle, float fov, float w, float h) {
