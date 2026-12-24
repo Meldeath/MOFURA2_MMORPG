@@ -217,6 +217,16 @@ inline void portraitShowcase(Interface &ui, int i, string &capture, ostream &log
     if (i == 0) {
         g.hero = Profile{};
         ui.mode = Mode::Create;
+        auto &sample = ui.slots[0];
+        sample.exists = sample.valid = ui.hasSave = true;
+        sample.profile.name = "이안";
+        sample.profile.quest = 12;
+        sample.profile.xp = 965;
+        sample.profile.delivery = 3;
+        sample.profile.song = 2;
+        sample.profile.whale = true;
+        sample.profile.p = land(67, 62);
+        ui.showRecord(true);
         g.clock = 1.16f;
         g.nextSong = 200;
     }
@@ -270,6 +280,8 @@ inline void portraitShowcase(Interface &ui, int i, string &capture, ostream &log
     if (k == 0) {
         if (v.dressing)
             ui.closeStyle(false);
+        if (ui.reviewing)
+            ui.showRecord(false);
         ui.mode = Mode::Game;
         g.hero = Profile{};
         g.dismiss();

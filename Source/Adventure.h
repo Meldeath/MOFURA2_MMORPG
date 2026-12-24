@@ -3,11 +3,14 @@
 #include "Portrait.h"
 #include "Halls.h"
 #include "Festival.h"
+#include "MoonGarden.h"
+#include "Solstice.h"
 struct Sound {
     Mofura::XAudio2AudioDevice device;
     map<string, Mofura::WavAudioData> clips;
     vector<uint64_t> playing;
-    uint64_t music = 0, water = 0, fire = 0;
+    uint64_t music = 0, water = 0, fire = 0, breeze = 0, cascade = 0, rain = 0, thunder = 0, groveBed = 0,
+             wintry = 0;
     bool muted = false;
     bool playbackRequested = false;
     ULONGLONG retryAfter = 0;
@@ -23,9 +26,12 @@ struct Sound {
             clips[f.path().stem().string()] = std::move(d);
         }
         for (const char *name :
-             {"haven", "river",   "step",     "hoof",    "accept", "menu",   "mend",  "glide",    "slash",
-              "bolt",  "impact",  "nova",     "string",  "frost",  "rumble", "comet", "swallows", "rocket",
-              "bloom", "perfect", "finisher", "riposte", "harp",   "door",   "song",  "fire",     "whale"})
+             {"haven",     "river",    "step",      "hoof",      "accept", "menu",    "mend",
+              "glide",     "slash",    "bolt",      "impact",    "nova",   "string",  "frost",
+              "rumble",    "comet",    "swallows",  "rocket",    "bloom",  "perfect", "finisher",
+              "riposte",   "harp",     "door",      "song",      "fire",   "whale",   "breeze",
+              "cascade",   "belfry",   "rain",      "thunder",   "grove",  "facet",   "align",
+              "resonance", "snowstep", "midwinter", "windchime", "sleigh", "starwind"})
             check(clips.contains(name), format("Missing audio {}", name));
         playbackRequested = !quiet;
         reconnect();
@@ -39,28 +45,89 @@ struct Sound {
         music = device.Play(clips.at("haven"), {muted ? 0.f : .255f, 1, true});
         water = device.Play(clips.at("river"), {0, 1, true});
         fire = device.Play(clips.at("fire"), {0, 1, true});
-        if (!music || !water || !fire)
+        breeze = device.Play(clips.at("breeze"), {0, 1, true});
+        cascade = device.Play(clips.at("cascade"), {0, 1, true});
+        rain = device.Play(clips.at("rain"), {0, 1, true});
+        groveBed = device.Play(clips.at("grove"), {0, 1, true});
+        wintry = device.Play(clips.at("midwinter"), {0, 1, true});
+        thunder = 0;
+        if (!wintry || !groveBed || !music || !water || !fire || !breeze || !cascade || !rain)
             device.Shutdown();
     }
     void play(string key, float volume = .5f, float pitch = 1) {
         if (score.is_open())
             score << recordAt << " " << key << " " << volume << " " << pitch << "\n";
-        if (!muted && device.IsInitialized())
+        if (!muted && device.IsInitialized()) {
             playing.push_back(device.Play(clips.at(key), {volume, pitch, false}));
+            if (key == "thunder")
+                thunder = playing.back();
+        }
+    }
+    uint64_t voyageVoice = 0;
+    float lastVoyage = -1;
+    double voiceOrigin = 0;
+    Mofura::WavAudioData voyageTail;
+    void airship(bool active, bool hold, float seconds) {
+        if (!device.IsInitialized()) {
+            voyageVoice = 0;
+            return;
+        }
+        if (active) {
+            device.SetVolume(music, 0);
+            device.SetVolume(wintry, 0);
+            device.SetVolume(groveBed, 0);
+        }
+        bool play = active && !hold && !muted;
+        double now = chrono::duration<double>(chrono::steady_clock::now().time_since_epoch()).count();
+        if (voyageVoice && (!play || seconds < lastVoyage || abs(now - voiceOrigin - seconds) > .21)) {
+            device.Stop(voyageVoice);
+            voyageVoice = 0;
+        }
+        if (play && !voyageVoice) {
+            const auto &clip = clips.at("starwind");
+            size_t index = size_t(seconds * clip.SampleRate) * clip.BlockAlign();
+            if (index < clip.PcmBytes.size()) {
+                voyageTail.Channels = clip.Channels;
+                voyageTail.SampleRate = clip.SampleRate;
+                voyageTail.BitsPerSample = clip.BitsPerSample;
+                voyageTail.PcmBytes.assign(clip.PcmBytes.begin() + index, clip.PcmBytes.end());
+                voiceOrigin = now - seconds;
+                voyageVoice = device.Play(voyageTail, {.45f, 1, false});
+            }
+        }
+        lastVoyage = seconds;
+    }
+    void precipitation(float level, bool winter, float garden) {
+        if (!device.IsInitialized())
+            return;
+        device.SetVolume(rain, muted ? 0.f : .48f * level);
+        device.SetVolume(wintry, muted || !winter ? 0 : .423f * (1 - garden));
+        if (winter)
+            device.SetVolume(music, 0);
+        if (thunder && (muted || level < .01f)) {
+            device.Stop(thunder);
+            erase(playing, thunder);
+            thunder = 0;
+        }
     }
     void update(V p, Hall room = Hall::Outside) {
         reconnect();
         if (!device.IsInitialized())
             return;
-        device.SetVolume(music, muted ? 0 : room == Hall::Outside ? .255f : .116f);
+        float garden = room == Hall::Outside ? lunar::influence(p) : 0;
+        device.SetVolume(groveBed, muted ? 0 : .48f * garden);
+        device.SetVolume(music, muted ? 0 : room == Hall::Outside ? .255f * (1 - .82f * garden) : .116f);
         device.SetVolume(fire, muted || room != Hall::Inn ? 0 : .31f);
         float riverD = abs(p.x - river(p.z));
-        device.SetVolume(water, muted || room != Hall::Outside
-                                    ? 0
-                                    : .28f * sat(1 - riverD / 16) + .4f * sat(1 - dist(p, {32, 0, 60}) / 24));
+        float outside = muted || room != Hall::Outside ? 0.f : 1.f;
+        device.SetVolume(water, outside * .24f * sat(1 - riverD / 16));
+        device.SetVolume(breeze, outside * (.074f + .19f * smooth((abs(p.x) - 13) / 20)));
+        device.SetVolume(cascade, outside * .58f * smooth(1 - dist(p, {32, 0, 59}) / 32));
         erase_if(playing, [&](auto id) {
             if (device.IsPlaying(id))
                 return false;
+            if (thunder == id)
+                thunder = 0;
             device.Stop(id);
             return true;
         });
@@ -161,18 +228,20 @@ struct Profile {
     bool tracking = false;
     int song = 0;
     bool whale = false, seeking = false;
+    int mirrors = 0;
+    bool gardenGuide = false;
     Appearance style;
     V p = land(0, 0);
     NLOHMANN_DEFINE_TYPE_INTRUSIVE_WITH_DEFAULT(Profile, name, race, body, job, dye, mount, quest, count, xp,
                                                 coins, potions, upgrade, delivery, bread, formation, tracking,
-                                                song, whale, seeking, style)
+                                                song, whale, seeking, style, mirrors, gardenGuide)
 };
 struct Controls {
     float side = 0, forward = 0, turn = 0, pitch = 0, zoom = 0;
     bool use = false, jump = false, dash = false, ride = false, cycle = false, tab = false, run = false,
          potion = false, trade = false, guide = false, order = false;
     bool skills[4]{};
-    bool hall = false, pet = false;
+    bool hall = false, pet = false, garden = false;
     int tone = 0;
 };
 struct Adventure {
@@ -211,6 +280,9 @@ struct Adventure {
             e.counterWindow = false;
     }
     Valley world;
+    lunar::Garden garden;
+    lunar::Animation lunarMotion;
+    solstice::Tracks trailSnow;
     Navigation nav;
     Town town;
     Halls room;
@@ -257,7 +329,7 @@ struct Adventure {
     }
     const Quest &quest() const { return quests[min(int(quests.size()) - 1, hero.quest)]; }
     bool pending() const { return hero.delivery < int(contacts.size()); }
-    bool tracking() const { return !hero.seeking && hero.tracking && pending(); }
+    bool tracking() const { return !hero.gardenGuide && !hero.seeking && hero.tracking && pending(); }
     Hall destination() const { return hero.song == 0 ? Hall::Inn : Hall::Observatory; }
     Hall nearby() const {
         if (!trial.active && grounded && !dialog)
@@ -310,13 +382,19 @@ struct Adventure {
         return q;
     }
     void guide() {
-        if ((done() && !tracking() && !hero.seeking) || !grounded) {
+        if ((done() && !tracking() && !hero.seeking && !hero.gardenGuide) || !grounded) {
             trail.clear();
             trailQuest = -1;
             return;
         }
-        V dest = hero.seeking ? entrance(destination()) : tracking() ? contact().p : objective();
-        int key = hero.seeking ? 64 + hero.song : tracking() ? 32 + hero.delivery : hero.quest;
+        V dest = hero.gardenGuide ? lunar::goal(hero.mirrors)
+                 : hero.seeking   ? entrance(destination())
+                 : tracking()     ? contact().p
+                                  : objective();
+        int key = hero.gardenGuide ? 100 + hero.mirrors
+                  : hero.seeking   ? 64 + hero.song
+                  : tracking()     ? 32 + hero.delivery
+                                   : hero.quest;
         if (trailQuest == key &&
             (clock < trailTime || (dist(hero.p, trailStart) < 1.35f && dist(dest, trailEnd) < 1.5f)))
             return;
@@ -357,6 +435,10 @@ struct Adventure {
     bool canHit(V from, V to) const { return world.sight(from + V{0, 1.24f, 0}, to + V{0, 1, 0}); }
     string zone() const {
         V p = hero.p;
+        if (dist(p, aerie::dock) < 17)
+            return "별바람 비행항";
+        if (dist(p, lunar::center) < 18.5f)
+            return "달숨 정원";
         if (p.z > 74 && p.x < 20)
             return "아스텔 왕성";
         if (p.x > 58 && p.z > 53)
@@ -433,6 +515,7 @@ struct Adventure {
             hero.coins = 0;
             hero.upgrade = 0;
             hero.tracking = false;
+            hero.gardenGuide = false;
             hero.formation = 0;
             target = int(enemies.size()) - 1;
             pitch = .245f;
@@ -443,21 +526,24 @@ struct Adventure {
         resetParty();
         sound.update(hero.p);
     }
-    void save() {
-        if (trial.active)
-            return;
-        if (testing && file.parent_path() != fs::path("Saved/Validation"))
-            return;
-        json j = hero;
-        j["location"] = {hero.p.x, hero.p.z};
-        j["version"] = 1;
+    bool writeRecord(const json &j) {
+        if (trial.active || (testing && file.parent_path() != fs::path("Saved/Validation")))
+            return false;
         auto tmp = file;
         tmp.replace_extension(".tmp");
         ofstream out(tmp);
         out << j.dump(2);
         out.close();
-        saved = out.good() && MoveFileExW(tmp.c_str(), fs::path(file).c_str(),
-                                          MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH);
+        return out.good() && MoveFileExW(tmp.c_str(), fs::path(file).c_str(),
+                                         MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH);
+    }
+    void save() {
+        if (trial.active || (testing && file.parent_path() != fs::path("Saved/Validation")))
+            return;
+        json j = hero;
+        j["location"] = {hero.p.x, hero.p.z};
+        j["version"] = 1;
+        saved = writeRecord(j);
         if (!saved)
             say("저장 실패 · Saved 폴더 확인");
         saveTime = 0;
@@ -470,7 +556,8 @@ struct Adventure {
                 unsigned(p.job) > 2 || unsigned(p.race) > 4 || unsigned(p.body) > 1 || unsigned(p.dye) > 4 ||
                 unsigned(p.mount) > 5 || unsigned(p.xp) > 1000000 || unsigned(p.upgrade) > 6 ||
                 unsigned(p.delivery) > 3 || unsigned(p.bread) > 3 || unsigned(p.formation) > 2 ||
-                !p.style.valid() || unsigned(p.song) > 2 || (p.whale && p.song != 2))
+                !p.style.valid() || unsigned(p.song) > 2 || (p.whale && p.song != 2) || !lunar::valid(p.mirrors) ||
+                (p.gardenGuide && p.seeking))
                 return false;
             p.p = land(clamp(j.at("location")[0].get<float>(), -64.f, 94.f),
                        clamp(j.at("location")[1].get<float>(), -38.f, 131.f));
@@ -1139,12 +1226,70 @@ struct Adventure {
         if (saveTime > 12)
             save();
     }
+    int shrine() const {
+        if (trial.active || !grounded || room.inside() || dialog)
+            return -1;
+        for (int k = 0; k < 3; k++)
+            if (dist(hero.p, lunar::mirrors[k]) < 3.21f)
+                return k;
+        return dist(hero.p, lunar::center) < 3.24f ? 3 : -1;
+    }
+    void toggleGarden() {
+        if (room.inside() || trial.active)
+            return;
+        hero.gardenGuide = !hero.gardenGuide;
+        if (hero.gardenGuide)
+            hero.seeking = false;
+        trailQuest = -1;
+        sound.play("menu", .28f);
+        say(hero.gardenGuide ? "달숨 정원   ·   청록색 길을 따라가세요" : "달숨 정원   ·   길 안내 종료");
+    }
+    void reflect(int k) {
+        if (k == 3) {
+            if (hero.mirrors == lunar::finish) {
+                lunarMotion.awakening = 0;
+                sound.play("resonance", .53f);
+                say("달숨 정원   ·   별빛이 다시 피어납니다");
+            } else {
+                hero.gardenGuide = true;
+                hero.seeking = false;
+                trailQuest = -1;
+                say("세 거울의 빛을 중앙 구체에 모으세요");
+            }
+            return;
+        }
+        if (lunar::aligned(hero.mirrors, k)) {
+            sound.play("align", .27f, lunar::tones[k]);
+            say(format("{}의 거울   ·   이미 연결되었습니다", lunar::names[k]));
+            return;
+        }
+        if (lunarMotion.age < .4f)
+            return;
+        hero.mirrors += 1 << (2 * k);
+        bool connected = lunar::aligned(hero.mirrors, k);
+        bool done = hero.mirrors == lunar::finish;
+        lunarMotion.spin(k, done);
+        sound.play(connected ? "align" : "facet", .47f, lunar::tones[k]);
+        if (done) {
+            hero.coins += 90;
+            hero.gardenGuide = false;
+            sound.play("resonance", .57f);
+            say("달숨 정원   ·   거점 개방    +90 G");
+        } else {
+            hero.gardenGuide = true;
+            hero.seeking = false;
+            say(format("{}의 거울   ·   {}", lunar::names[k],
+                       connected ? "빛이 이어졌습니다" : "중앙 구체를 향해 돌리세요"));
+        }
+        trailQuest = -1;
+        save();
+    }
     void tick(float dt, Controls in) {
         if (trial.active) {
             if (trial.result)
                 return;
             trial.time += dt;
-            in.hall = in.pet = in.guide = in.ride = in.cycle = in.trade = in.use = false;
+            in.garden = in.hall = in.pet = in.guide = in.ride = in.cycle = in.trade = in.use = false;
             if (!grounded)
                 in.jump = false;
         }
@@ -1157,6 +1302,7 @@ struct Adventure {
             indoor(dt, in);
             return;
         }
+        lunarMotion.advance(dt);
         sound.update(hero.p);
         festival.advance(dt, sound, hero.p);
         if (clock >= nextSong) {
@@ -1196,7 +1342,10 @@ struct Adventure {
                 sound.play("menu", .28f);
             }
         }
+        if (in.garden)
+            toggleGarden();
         if (in.hall) {
+            hero.gardenGuide = false;
             Hall h = nearby();
             if (h != Hall::Outside) {
                 enterHall(h);
@@ -1211,6 +1360,7 @@ struct Adventure {
         if (in.pet)
             toggleWhale();
         if (in.guide && pending()) {
+            hero.gardenGuide = false;
             hero.seeking = false;
             hero.tracking = !hero.tracking;
             say(tracking() ? "별맞이 잔치  ·  배달 길 안내" : done() ? "배달 길 안내 종료" : "여정 길 안내");
@@ -1222,8 +1372,13 @@ struct Adventure {
             sound.play("menu", .27f);
             return;
         }
-        if (in.use)
-            interact();
+        if (in.use) {
+            int k = shrine();
+            if (k >= 0)
+                reflect(k);
+            else
+                interact();
+        }
         if (dialog)
             return;
         if (in.potion)
@@ -1340,11 +1495,15 @@ struct Adventure {
         if (hero.p.y < -.28f)
             travel(land(13, 32));
         running = running && travelled > dt * .12f;
+        trailSnow.update(dt, from, hero.p, running && grounded && !riding && evade <= 0);
         strideBlend = lerp(strideBlend, running && grounded ? 1.f : 0.f, 1 - exp(-dt * 14));
         if (running && grounded) {
             pace += travelled * (riding ? 1.09f : 1.84f);
             if ((step -= dt) < 0) {
-                sound.play(riding ? "hoof" : "step", riding ? .33f : .23f, 1 + .13f * sin(pace * 1.41f));
+                sound.play(riding             ? "hoof"
+                           : trailSnow.active ? "snowstep"
+                                              : "step",
+                           riding ? .33f : .23f, 1 + .13f * sin(pace * 1.41f));
                 step = pi / (speed * (riding ? 1.1f : 1.87f));
             }
         }

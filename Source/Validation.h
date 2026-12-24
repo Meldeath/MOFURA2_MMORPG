@@ -1,6 +1,7 @@
 #pragma once
 #include "SongTour.h"
 #include "Adventure.h"
+#include "Scenery.h"
 #include <queue>
 // Offline walk-through uses the same motion, combat and objective code as the player.
 // Find a walkable route on a metre grid. No progress is granted by the test itself.
@@ -642,4 +643,263 @@ inline void verifyPortraits(ostream &report) {
     report << format("PASS · {} lines, syllable cues, pauses, rest, {} appearance combinations and old profiles",
                      count, variants)
            << endl;
+}
+
+inline void verifyGarden(Adventure &base, ostream &log) {
+    Adventure g;
+    g.world.solids = base.world.solids;
+    g.testing = true;
+    g.file = "Saved/Validation/Garden.json";
+    g.init();
+    constexpr float dt = 1.f / 30;
+    Controls guide{}, use{};
+    guide.garden = use.use = true;
+    auto walk = [&](V end, bool follow) {
+        vector<V> route;
+        if (follow) {
+            g.guide();
+            route = g.trail;
+        } else
+            route = g.nav.find(g.world, g.hero.p, end);
+        check(!route.empty() && dist(route.back(), end) < .7f, "No garden route");
+        int frames = 0;
+        for (V p : route) {
+            while (dist(g.hero.p, p) > .19f && frames < 1800) {
+                Controls c{};
+                c.turn = heading(p - g.hero.p) - g.yaw;
+                c.forward = 1;
+                g.tick(dt, c);
+                ++frames;
+            }
+            check(frames < 1800, format("Walk blocked from {:.2f}, {:.2f} toward {:.2f}, {:.2f}", g.hero.p.x,
+                                        g.hero.p.z, p.x, p.z));
+        }
+        check(dist(g.hero.p, end) < .84f && g.hero.quest == 0, "Garden destination");
+        log << format("Garden walk · {} frames to {:.2f}, {:.2f}", frames, g.hero.p.x, g.hero.p.z) << endl;
+    };
+    Profile resume;
+    g.tick(dt, guide);
+    check(g.hero.gardenGuide, "Missing guide");
+    for (int k = 0; k < 3; k++) {
+        walk(lunar::goal(g.hero.mirrors), true);
+        check(g.shrine() == k, "Mirror interaction range");
+        for (int t = 1; t <= lunar::target(k); t++) {
+            g.tick(dt, use);
+            g.tick(dt, use);
+            check(lunar::digit(g.hero.mirrors, k) == t, "Mirror did not debounce");
+            check(g.readProfile(g.file, resume) && resume.mirrors == g.hero.mirrors &&
+                      resume.gardenGuide == g.hero.gardenGuide,
+                  "Mirror save");
+            for (int f = 0; f < 14; f++)
+                g.tick(dt, {});
+        }
+        g.tick(dt, use);
+        check(lunar::count(g.hero.mirrors) == k + 1 && g.hero.coins == (k == 2 ? 90 : 0),
+              "Mirror lock or duplicate reward");
+    }
+    check(!g.hero.gardenGuide && g.load() && g.hero.mirrors == lunar::finish, "Garden reload");
+    g.tick(dt, guide);
+    walk(lunar::goal(g.hero.mirrors), true);
+    check(g.shrine() == 3, "Island access");
+    g.tick(dt, use);
+    check(g.lunarMotion.awakening < .08f && g.hero.coins == 90, "Garden replay");
+    walk(land(0, 0), false);
+    check(g.world.walkable(lunar::arrival), "Garden waypoint blocked");
+    g.travel(lunar::arrival);
+    check(g.load() && dist(g.hero.p, lunar::arrival) < .1f && g.hero.coins == 90, "Travel and restored reward");
+    auto data = json::parse(ifstream(g.file));
+    data.erase("mirrors");
+    data.erase("gardenGuide");
+    ofstream(g.file) << data.dump();
+    check(g.readProfile(g.file, resume) && resume.mirrors == 0 && !resume.gardenGuide, "Legacy mirror profile");
+    for (int invalid : {-1, 12, 32, 64}) {
+        data["mirrors"] = invalid;
+        ofstream(g.file) << data.dump();
+        check(!g.readProfile(g.file, resume), "Invalid mirror profile accepted");
+    }
+    g.save();
+    log << "PASS · village, three mirrors and island on foot, return, fast travel, six saved turns, old saves, "
+           "replay and one reward"
+        << endl;
+}
+
+inline void verifyWinter(Adventure &g, ostream &log) {
+    Weather frost;
+    frost.kind = Weather::Rain;
+    frost.toggleWinter();
+    check(frost.winter && frost.kind == Weather::Auto, "Season switch");
+    for (int j = 0; j < 1260; j++) {
+        auto level = Weather::snow(j / 30.f);
+        check(level.x >= 0 && level.x <= 1 && level.y >= 0 && level.y <= 1 && level.z == 0,
+              "Invalid snow strength");
+    }
+    frost.cycle();
+    frost.cycle();
+    frost.tick(2, g.sound);
+    check(frost.level.y == 1 && frost.distant == 0, "Thunder in snow");
+    Scene indoors{};
+    indoors.frame.w = 1;
+    Meshes empty;
+    frost.submit(indoors, empty);
+    check(!indoors.winter.x && empty.batches.empty(), "Snow entered a hall");
+    frost.cycle();
+    frost.tick(2, g.sound);
+    check(frost.level.length() == 0, "Winter clearing");
+    frost.toggleWinter();
+    check(frost.kind == Weather::Rain && !frost.winter, "Restored rain selection");
+    solstice::Tracks prints;
+    prints.active = true;
+    for (int j = 0; j < 40; j++)
+        prints.update(.055f, land(0, .4f * j), land(0, .4f * (j + 1)), true);
+    check(prints.count >= 17 && prints.marks[0].foot.x * prints.marks[1].foot.x < 0, "Footprint spacing");
+    Scene scene{};
+    scene.winter.x = 1;
+    prints.apply(scene);
+    check(scene.winter.w == prints.count, "Missing boot prints");
+    prints.update(11, {}, land(0, 0), false);
+    prints.apply(scene);
+    check(scene.tracks[0].w > 0 && scene.tracks[0].w < 1, "Tracks fade in snow");
+    prints.update(4, {}, land(0, 0), false);
+    prints.apply(scene);
+    check(scene.winter.w == 0, "Tracks not filled");
+    log << "PASS · winter weather isolation, no indoor snowfall, clear sky, alternating footprints and 15 s fade"
+        << endl;
+}
+
+inline void verifyFlight(Adventure &g, ostream &log) {
+    LandscapeTour::Flight flight;
+    flight.ready = true;
+    flight.eye = land(0, 0) + V{0, 3, 0};
+    for (int j = 0; j < 360; j++)
+        flight.move(g.world, {0, -1, 0}, 0, true, 1.f / 60);
+    check(abs(flight.eye.y - floorY(0, 0) - .35f) < .01f, "Flight floor");
+    flight.velocity = {};
+    flight.eye = land(-6, 14) + V{0, 1, 0};
+    for (int j = 0; j < 90; j++)
+        flight.move(g.world, {-1, 0, 0}, 0, true, .05f);
+    check(flight.eye.x > -10 && !g.world.blocked(flight.eye, .205f), "Camera through inn");
+    flight.velocity = {};
+    for (int j = 0; j < 240; j++)
+        flight.move(g.world, {0, 1, 0}, 0, true, .05f);
+    check(flight.eye.y == 43, "Flight ceiling");
+    for (V input : {V{0, 0, 1}, V{1, 0, 0}, V{0, 0, -1}, V{-1, 0, 0}})
+        for (int j = 0; j < 450; j++) {
+            flight.move(g.world, input, 0, true, .05f);
+            V e = flight.eye;
+            check(e.x >= -63 && e.x <= 93 && e.z >= -36 && e.z <= 129, "Scenery bounds");
+        }
+    log << "PASS · free camera bounds, ceiling, terrain and inn collision" << endl;
+}
+
+inline void verifyDirector(Adventure &g, ostream &log) {
+    using namespace cinema;
+    auto demo = example(g.world);
+    Sequence restored;
+    fs::path path = "Saved/Validation/DirectorRound.json";
+    check(demo.length() == 30 && demo.save(path) && restored.load(path, g.world) &&
+              json(restored.marks) == json(demo.marks),
+          "Camera path persistence");
+    int index = 0;
+    for (int frame = 0; frame < 900; frame++) {
+        Pose p = restored.sample(frame / 30.f, index);
+        check(index / 2 == frame / 180 && !g.world.blocked(p.p, .18f) && p.p.y > field(p.p.x, p.p.z) + .25f,
+              "Showcase path collision");
+    }
+    Sequence clip;
+    clip.marks = {demo.marks[0], demo.marks[1]};
+    clip.marks[0].yaw = pi - .1f;
+    clip.marks[1].yaw = -pi + .1f;
+    check(clip.prepare(g.world) && !clip.hard[0] && abs(abs(clip.sample(2.5f, index).yaw) - pi) < .001f,
+          "Shortest yaw");
+    clip.marks[0].cut = true;
+    check(clip.prepare(g.world) && clip.hard[0] && (clip.sample(4.9f, index).p - clip.marks[0].p).length() < .001f,
+          "Manual cut");
+    clip.marks[0].cut = false;
+    clip.marks[1].snow = true;
+    check(clip.prepare(g.world) && clip.hard[0], "Season transition");
+    clip.marks[1].snow = false;
+    clip.marks[0].p = land(-6, 14) + V{0, 1, 0};
+    clip.marks[1].p = land(-19, 14) + V{0, 1, 0};
+    check(clip.prepare(g.world) && clip.hard[0], "Inn transition");
+    for (int k = 0; k < 5; k++) {
+        json bad = {{"version", 1}, {"marks", demo.marks}};
+        if (k == 0)
+            bad["marks"][0]["seconds"] = 0;
+        if (k == 1)
+            bad["marks"][0]["position"][1] = -100;
+        if (k == 2)
+            bad["marks"][0]["seconds"] = 4.5;
+        if (k == 3)
+            bad["marks"] = vector<Pose>(17, demo.marks[0]);
+        ofstream(path) << (k == 4 ? "{" : bad.dump());
+        check(!restored.load(path, g.world) && json(restored.marks) == json(demo.marks), "Malformed camera path");
+    }
+    Director d;
+    d.path = path;
+    d.protectedFile = true;
+    d.current = demo.marks[0];
+    d.edit(g.world, 0);
+    check(!d.seq.count() && fs::file_size(path) == 1, "Corrupt file protection");
+    d.protectedFile = false;
+    d.edit(g.world, 0);
+    d.edit(g.world, 5);
+    d.current = demo.marks[2];
+    d.edit(g.world, 4);
+    check(d.seq.count() == 1 && d.seq.marks[0].duration == 6 && d.seq.marks[0].p.x == d.current.p.x,
+          "Replace mark");
+    log << "PASS · 900 samples, reload, malformed path protection, yaw, cuts, collisions and replace" << endl;
+}
+
+inline void verifyHarbor(Adventure &base, ostream &log) {
+    Adventure g;
+    g.testing = true;
+    g.file = "Saved/Validation/StarwindWalk.json";
+    g.world.solids = base.world.solids;
+    g.init();
+    int frames = 0;
+    for (V end : {land(46, 32), land(68, 32), aerie::arrival, aerie::dock}) {
+        auto route = g.nav.find(g.world, g.hero.p, end);
+        check(!route.empty(), "No route to the airship");
+        for (V p : route) {
+            while (dist(g.hero.p, p) > .19f && frames < 2100) {
+                Controls c{};
+                c.forward = 1;
+                c.turn = heading(p - g.hero.p) - g.yaw;
+                g.tick(1.f / 30, c);
+                frames++;
+            }
+        }
+        check(dist(g.hero.p, end) < .76f && frames < 2100,
+              format("Blocked on route to port {:.1f} {:.1f}", g.hero.p.x, g.hero.p.z));
+    }
+    check(g.zone() == "별바람 비행항", "Port name");
+    log << "PASS · walk to Starwind via the bridge and east road in " << frames << " frames" << endl;
+    for (bool winter : {false, true}) {
+        auto path = cinema::Sequence::airship(winter);
+        auto file = winter ? "Saved/Validation/StarwindWinter.json" : "Saved/Validation/Starwind.json";
+        cinema::Sequence restored;
+        check(path.save(file) && !restored.load(file, g.world) && restored.load(file, g.world, true) &&
+                  restored.voyage && restored.length() == 36,
+              "Flight export snapshot");
+        V before{};
+        for (int frame = 0; frame < 1080; frame++) {
+            float t = frame / 30.f;
+            auto ship = aerie::at(t);
+            int j = 0;
+            auto p = restored.sample(t, j);
+            check(j == frame / 180 && p.snow == winter && p.p.y > max(0.f, field(p.p.x, p.p.z)) + .32f &&
+                      !g.world.blocked(p.p, .27f),
+                  format("Camera blocked on flight {}", frame));
+            if (frame % 180 != 0)
+                check((p.p - before).length() < 1.1f, "Airship camera discontinuity");
+            before = p.p;
+            for (float z : {-6.f, 0.f, 6.f}) {
+                V hull = point({0, z == 0 ? -1.93f : -.25f, z}, ship.matrix());
+                check(hull.y > field(hull.x, hull.z) + 1.9f && !g.world.blocked(hull, 1.75f),
+                      format("Keel obstruction {}", frame));
+            }
+        }
+    }
+    check((aerie::at(0).p - aerie::at(36).p).length() < .001f, "Airship route loop");
+    log << "PASS · 2160 summer and winter flight frames, keel clearance, motion and route snapshots" << endl;
 }

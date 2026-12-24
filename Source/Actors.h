@@ -648,6 +648,9 @@ struct View {
         }
         if (creation) {
             m.draw("plinth", T(land(0, 0) + V{0, .21f, 0}));
+            if (a.whale && !dressing)
+                cetacean(land(0, 0) + V{1.003f + .072f * sin(.97f * t), 1.98f + .064f * sin(2.1f * t), .112f},
+                         -2.19f + .14f * sin(t), .51f);
             actor(land(0, 0) + V{0, .29f, 0}, dressing ? pi + turntable : pi - .32f + rotation, a.race, a.body,
                   a.job, rgb(dyes[a.dye]), 1, 0, 0, 0, false, false, false, !dressing, -1, false, -1, true);
             for (int i = 0; i < 3; i++)

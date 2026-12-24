@@ -1,5 +1,6 @@
 #pragma once
-#include "Common.h"
+#include "Basin.h"
+#include "Airship.h"
 
 float river(float z) {
     return 26 + 4.8f * sin(z * .083f);
@@ -21,7 +22,7 @@ float field(float x, float z) {
     h = lerp(-1.2f, h, smooth((d - 4.45f) / 5.7f) * smooth((pond - .54f) / .8f));
     float ring = sqrt(sq(x - 72) + sq(z - 69));
     h = lerp(8.45f, h, smooth((ring - 14) / 9));
-    return h;
+    return aerie::elevation(x, z, lunar::elevation(x, z, h));
 }
 float floorY(float x, float z) {
     if (abs(z - 32) < 3.27f && abs(x - 28) < 15.2f)
@@ -31,12 +32,17 @@ float floorY(float x, float z) {
 V land(float x, float z) {
     return {x, floorY(x, z), z};
 }
-float pathWidth(float x, float z) {
+float originalRoad(float x, float z) {
     float r = abs(x - road(z)) - 2.35f;
     r = min(r, abs(z - 32) - 2.52f + max(0.f, max(-33 - x, x - 68)));
     if (z > 75 && x < 16 && x > -34 && z < 122)
         r = min(r, min(abs(remainderf(x + 4, 11)), abs(remainderf(z - 79, 11))) - 2.31f);
     return r;
+}
+float pathWidth(float x, float z) {
+    if (x > 58)
+        return min(originalRoad(x, z), aerie::roadEdge(x, z));
+    return x < -30 ? min(originalRoad(x, z), lunar::path(x, z)) : originalRoad(x, z);
 }
 float innWalk(float x, float z) {
     return max(abs(z - 12.36f) - 1.19f, abs(x + 5.72f) - 3.62f);
@@ -49,6 +55,13 @@ V earth(float x, float z) {
     float r = sqrt(sq(x - 72) + sq(z - 69));
     if (r < 12)
         return mix(rgb(0x645162), rgb(0xae8866), .35f + .21f * cos(r * 3) + .29f * sin(x + z));
+    if (x < -32 && lunar::reach(x, z) < 17.2f) {
+        float r = lunar::reach(x, z);
+        float t = .5f + .34f * sin(x * 1.64f + z * .586f) + .16f * sin(z * 1.482f);
+        V moss = mix(rgb(0x17645e), rgb(0x488d78), t);
+        V paving = mix(rgb(0x718a9d), rgb(0xb5b9c4), t);
+        return mix(meadow(x, z), mix(moss, paving, smooth(.46f - lunar::path(x, z))), smooth((17.2f - r) / 2.86f));
+    }
     V grass = meadow(x, z);
     float f = min(pathWidth(x, z), innWalk(x, z)) + .24f * sin(5 * x + z) + .23f * cos(z * 3 - x * .57f);
     V dirt = mix(rgb(0xc19662), rgb(0xe4be86), .45f + .23f * cos(z * 1.7f));
@@ -75,7 +88,7 @@ struct Valley {
     void put(string key, V p, V scale = {1, 1, 1}, float yaw = 0, V dye = {1, 1, 1}) {
         props.push_back({key, p, scale, dye, yaw});
         if (key == "lamp")
-            lamps.push_back(p + V{0, 3.2f, 0});
+            lamps.push_back(p + V{0, 3.19f * scale.y, 0});
     }
     void solid(V p, float w, float d, float high = 7.8f) { solids.push_back({p, w, d, high}); }
     bool blocked(V p, float pad = .3f) const {
@@ -187,10 +200,76 @@ struct Valley {
                 b = d;
             }
         }
+        // Join the southern edge at full resolution, then stretch the sampling interval out to the foothills.
+        auto skirt = [](float z) { return -39.f - z * (1 + .016f * z); };
+        for (int i = -185; i < 245; i++) {
+            float x = i * .5f;
+            auto a = terrain(x, -39), b = terrain(x + .5f, -39);
+            for (int row = 1; row <= 60; row++) {
+                float z = skirt(float(row));
+                auto c = terrain(x, z), d = terrain(x + .5f, z);
+                v.insert(v.end(), {a, c, b, b, c, d});
+                a = c;
+                b = d;
+            }
+        }
         m.add("land", v);
-        quad({-92, 0, -40}, {122, 0, -40}, {122, 0, 151}, {-92, 0, 151}, {0, 1, 0}, {1, 1, 1}, 8);
+        // Match the ground triangles exactly, interpolating signed bed height in red.
+        auto waterVertex = [](float x, float z) {
+            float bed = field(x, z);
+            return Vertex({x, 0, z}, {0, 1, 0}, {.5f - bed * .3f, 0, 0}, 8);
+        };
+        for (int i = 21; i < 97; i++) {
+            float x = i * .5f;
+            auto a = waterVertex(x, -39), b = waterVertex(x + .5f, -39);
+            for (int j = -77; j <= 305; j++) {
+                float z = j * .5f;
+                auto c = waterVertex(x, z), d = waterVertex(x + .5f, z);
+                if (max({a.color, b.color, c.color, d.color}) >= ((8u << 24) | 126u))
+                    v.insert(v.end(), {a, b, c, b, d, c});
+                a = c;
+                b = d;
+            }
+        }
+        for (int i = -116; i < -76; i++)
+            for (int j = 90; j < 130; j++) {
+                float x = i * .5f, z = j * .5f;
+                auto a = waterVertex(x, z), b = waterVertex(x + .5f, z), c = waterVertex(x, z + .5f),
+                     d = waterVertex(x + .5f, z + .5f);
+                if (max({a.color, b.color, c.color, d.color}) >= ((8u << 24) | 126u))
+                    v.insert(v.end(), {a, b, c, b, d, c});
+            }
+        for (int i = 24; i < 84; i++) {
+            float x = i * .5f;
+            auto a = waterVertex(x, -39), b = waterVertex(x + .5f, -39);
+            for (int row = 1; row <= 60; row++) {
+                float z = skirt(float(row));
+                auto c = waterVertex(x, z), d = waterVertex(x + .5f, z);
+                if (max({a.color, b.color, c.color, d.color}) >= ((8u << 24) | 126u))
+                    v.insert(v.end(), {a, c, b, b, c, d});
+                a = c;
+                b = d;
+            }
+        }
         m.add("river", v);
-        quad({27, 0, 60}, {37, 0, 60}, {37, 23, 63}, {27, 23, 63}, {0, 0, -1}, {1, 1, 1}, 9);
+        // Six broken sheets accelerate over the lip on ballistic trajectories.
+        for (int k = 0; k < 6; k++) {
+            float x0 = 27.45f + 1.82f * k;
+            auto drop = [&](int i, int j) {
+                float u = i / 16.f, t = j / 58.f;
+                float x = x0 + (u - .5f) * (1.83f + t * t * .45f) + .3f * sin(5.51f * k) * t;
+                float altitude = 22.94f + .32f * sin(k * 1.9f);
+                float z = 64.4f + .44f * cos(k * 2.45f) - t * (4.92f + .85f * sin(k * 2.44f));
+                z += .155f * cos(x * 3.1f) + .123f * sin(x * 7.8f + t * 9) + .049f * sin(x * 15 + t * 6);
+                return Vertex({x, altitude * (1 - t * t) - .37f, z},
+                              V{.29f * sin(x * 4), .123f, -max(.01f, t)}.unit(), {u, t, k / 5.f}, 9);
+            };
+            for (int i = 0; i < 16; i++)
+                for (int j = 0; j < 58; j++) {
+                    auto a = drop(i, j), b = drop(i + 1, j), c = drop(i, j + 1), d = drop(i + 1, j + 1);
+                    v.insert(v.end(), {a, b, c, b, d, c});
+                }
+        }
         m.add("falls", v);
         for (int i = 0; i < 30; i++) {
             float x = 13.5f + i, y = floorY(x, 32);
@@ -341,10 +420,10 @@ struct Valley {
         for (int i = 0; i < 940; i++) {
             float x = random(-84, 106), z = random(-34, 141);
             auto p = land(x, z);
-            if (pathWidth(x, z) < 3 || p.y < 1 || blocked(p, 2) || dist(p, {72, 0, 69}) < 14 ||
-                dist(p, {0, 0, 0}) < 12 || dist(p, {55, 0, 34}) < 10 || dist(p, {43, 0, 49}) < 12 ||
-                dist(p, {58, 0, 52}) < 6 || dist(p, {-26, 0, 24}) < 8 || dist(p, {-18, 0, 32}) < 4 ||
-                dist(p, {46, 0, 32}) < 6 || dist(p, {54, 0, 46}) < 8)
+            if (originalRoad(x, z) < 3 || (p.y < 1 && !lunar::reserve(x, z)) || blocked(p, 2) ||
+                dist(p, {72, 0, 69}) < 14 || dist(p, {0, 0, 0}) < 12 || dist(p, {55, 0, 34}) < 10 ||
+                dist(p, {43, 0, 49}) < 12 || dist(p, {58, 0, 52}) < 6 || dist(p, {-26, 0, 24}) < 8 ||
+                dist(p, {-18, 0, 32}) < 4 || dist(p, {46, 0, 32}) < 6 || dist(p, {54, 0, 46}) < 8)
                 continue;
             if (x > -34 && x < 18 && z < 121 && z > -7 && random(0, 1) < .82f)
                 continue;
@@ -353,6 +432,10 @@ struct Valley {
             unsigned colors[] = {0x77a741, 0xa0b643, 0x548652, 0x418058, 0xfabe39, 0xf69526};
             put(pine ? "pine" : "oak", p, {r, r * random(.91f, 1.31f), r}, random(0, tau),
                 pine ? rgb(0xb7e1d4) : rgb(colors[rng() % 6]));
+            if (lunar::reserve(x, z) || aerie::reserve(x, z)) {
+                props.pop_back();
+                continue;
+            }
             solid(p, .26f * r, .26f * r);
         }
         for (auto p : {land(-8, 4), land(9, 11), land(-6, 24), land(14, 40), land(15, 20), land(-11, 0)}) {
@@ -364,10 +447,14 @@ struct Valley {
             if (i < 500)
                 x = river(z) + (rng() % 2 ? 1 : -1) * random(5, 8);
             V p = land(x, z);
-            if (dist(p, {72, 0, 69}) < 12 || pathWidth(x, z) < .48f || p.y < -.5f)
+            if (dist(p, {72, 0, 69}) < 12 || originalRoad(x, z) < .48f || (p.y < -.5f && !lunar::reserve(x, z)))
                 continue;
             float r = random(.07f, .66f);
-            put("rock", p, {r * 1.27f, r * .73f, r}, x, rgb(0xb2aba0) * random(.61f, 1));
+            float light = random(.61f, 1);
+            if (lunar::reserve(x, z) || aerie::reserve(x, z))
+                continue;
+            if (abs(z - 32) > 3.82f || abs(x - 28) > 15.7f)
+                put("rock", p, {r * 1.27f, r * .73f, r}, x, rgb(0xb2aba0) * light);
         }
         for (int i = 0; i < 33; i++)
             for (int j = 0; j < 36; j++) {
@@ -376,7 +463,138 @@ struct Valley {
                     continue;
                 put("wheat", land(x, z), {1, random(.68f, 1.08f), 1}, random(-.41f, .41f));
             }
+        aerie::place(*this);
+        mt19937 firs{389};
+        auto seed = [&]() { return uniform_real_distribution<float>(0.f, 1.f)(firs); };
+        for (int i = 0; i < 550; i++) {
+            float x = -81 + 196 * seed(), z = -39 - 64 * seed();
+            if (abs(x - river(z)) < 7.58f || aerie::reserve(x, z))
+                continue;
+            float r = .77f + .86f * seed();
+            put("pine", land(x, z) - V{0, .18f, 0}, {r, r * (.95f + .21f * seed()), r}, tau * seed(),
+                rgb(0xa8d3cd));
+        }
         solid(land(-4, 110.41f), 2.34f, 1.09f, 5.5f);
+        // Dress the existing routes without moving the navigation surface.
+        for (float x : {17.f, 23.f, 29.f, 35.f}) {
+            float h = floorY(x, 32);
+            put("viaduct", {x, h * .19f, 32}, {1, h * .307f, 1});
+        }
+        for (float x : {14.f, 20.f, 26.f, 32.f, 38.f}) {
+            float h = floorY(x, 32);
+            put("buttress", {x, h * .19f, 32}, {1, h * .307f, 1});
+        }
+        for (auto p : mills)
+            put("millwork", p);
+        for (auto &p : props) {
+            if (p.key == "oak" || p.key == "pine")
+                for (auto mill : mills)
+                    if (abs(p.pos.x - mill.x) < 11.f && abs(p.pos.z - mill.z - 3) < 6.43f)
+                        p.size = p.size * .34f;
+        }
+        put("gatehouse", {-4, 12.42f, 75});
+        for (float z : {9.f, 20.3f, 28.f, 46.f}) {
+            float x = road(z);
+            put("festoon0", land(x, z) + V{0, 4.31f, 0}, {1.052f, 1, 1}, .09f * sin(z));
+        }
+        for (int k = 0; k < 5; k++) {
+            float z = 79.84f + k * 6.15f;
+            float lift = k == 2 ? 1.47f : 1.f;
+            V anchor = land(-4, z) + V{0, (4.48f + .21f * cos(float(k))) * lift, 0};
+            put("festoon1", anchor, {.965f, lift, 1}, .058f * sin(float(k)));
+        }
+        mt19937 bank(351);
+        auto rand01 = [&]() { return uniform_real_distribution<float>(0, 1)(bank); };
+        for (int j = 0; j < 1450; j++) {
+            float z = rand01() * 110 - 20;
+            if (abs(z - 32) < 3.66f)
+                continue;
+            float x = river(z) + (j % 2 ? 1 : -1) * (4.4f + rand01() * 3.34f);
+            if (j % 3 == 0) {
+                float a = j * 2.39996f, d = .83f + rand01() * .26f;
+                x = 32 + cos(a) * 14 * d;
+                z = 55 + sin(a) * 12 * d;
+            }
+            float h = field(x, z);
+            float scale = .56f + .6f * rand01();
+            if (h > -.24f && h < .15f && sin(z * 1.32f + x) > .01f)
+                put("rushes", {x, h, z}, {scale, scale, scale}, x);
+            else if (h < -.34f && h > -.95f && j % 3 == 0 && z < 57)
+                put("lotus", {x, .006f, z}, {scale, scale, scale}, x);
+        }
+        for (int k = 0; k < 27; k++) {
+            float x = 23 + rand01() * 18, z = 64 + rand01() * 4;
+            float h = 21.6f + .9f * cos(x);
+            put("rock", {x, h - 2.5f, z + 2.4f}, {3.32f, 3.65f, 2.91f}, x, rgb(0x698079));
+            float s = .4f + .59f * rand01();
+            put("pine", {x, h, z + 2.3f}, {s, s, s}, x, rgb(0x98ccc0));
+        }
+        for (int k = 0; k < 28; k++) {
+            float side = k % 2 ? 1.f : -1.f;
+            float y = 1.2f + rand01() * 21, x = 32 + side * (5.04f + rand01() * 2.41f);
+            float z = 57.82f + y * .136f + .53f * rand01();
+            float s = .56f + rand01() * .51f;
+            put("rock", {x, y - .52f, z + .75f}, {1.47f * s, .67f * s, 1.23f * s}, x, rgb(0x59695f));
+            put("cascadeFern", {x, y - .15f, z - .22f}, {s, s, s}, side * .31f);
+        }
+        for (const auto *model : {"archTrim", "roseFront", "balcony0", "balcony1", "wallGarden", "joinery0",
+                                  "joinery1", "joinery2", "bridgeIvy", "ledge0", "ledge1", "shingle0", "shingle1",
+                                  "rearWork", "sailTrim", "millTrim", "firTips", "sycamoreLeaf"})
+            check(m.batches.contains(model), format("Missing exterior {} in Content/Lumen.mesh", model));
+        // Decorative dressing uses a separate random sequence. No change to the
+        // collision surface, scatter seeds used by the village, or NPC pathing.
+        put("archTrim", {-4, 12.42f, 75});
+        put("roseFront", {-4, 8.8f, 110.205f});
+        // Broken terraces of slate and greenery along the waterfall shoulders.
+        for (float side : {-1.f, 1.f}) {
+            for (int i = 0; i < 19; i++) {
+                float y = .43f + i * 1.12f + .66f * rand01();
+                float dx = 5.08f + 2.34f * (i % 3) + rand01() * 1.57f + (i < 7 ? 1.45f : 0.f);
+                float z = 56.51f + .159f * y + rand01() * .93f;
+                float s = .56f + rand01() * .57f;
+                V p = {32 + side * dx, y, z};
+                put("rock", p + V{0, -1.497f, 1.31f}, {s * 2.31f, 2.52f, s * 1.92f}, y, rgb(0x737571));
+                float angle = side * (.67f * rand01() - .38f);
+                if ((i * 7 + (side > 0 ? 4 : 1)) % 13 < 7)
+                    put(i % 2 ? "ledge1" : "ledge0", p, {s, .62f + .29f * s, s}, angle);
+            }
+        }
+        // Follow a sampled waterline, rather than an assumed fixed river width.
+        for (int i = 0; i < 1600; i++) {
+            float angle = i * 2.399963f;
+            float z = -22 + rand01() * 114;
+            float x = river(z) + (i % 2 ? 1 : -1) * (5.14f + rand01() * 3.52f);
+            if (i % 4 == 0) {
+                float r = .82f + .4f * rand01();
+                x = 32 + 14 * r * cos(angle);
+                z = 55 + 12 * r * sin(angle);
+            }
+            if (abs(z - 32) < 3.41f)
+                continue;
+            float y = field(x, z);
+            if (y < -.163f || y > .78f)
+                continue;
+            float s = .55f + rand01() * .834f;
+            put(y > .037f && i % 3 ? "shingle1" : "shingle0", {x, y - .056f, z}, {s, s, s}, angle);
+        }
+        // Small rock clusters embedded into the road shoulders.
+        for (int i = 0; i < 230; i++) {
+            float z = rand01() * 70 + .165f;
+            if (abs(z - 32) < 3.2f || abs(z - 12) < 1.62f)
+                continue;
+            float x = road(z) + (i % 2 ? -1 : 1) * (2.23f + .47f * rand01());
+            float s = .178f + .337f * rand01();
+            put("shingle0", land(x, z) - V{0, .017f, 0}, {s * .72f, s * .69f, s}, z);
+        }
+        for (auto p : lunar::mirrors)
+            solid(p, .68f, .68f, 3.2f);
+        solid(lunar::center, 1.13f, 1.13f, 2.37f);
+        solid(land(-48, 64), 1.83f, 1.81f, 11.5f);
+        for (auto p : {land(-48, 40), land(-59.93f, 60.9f), land(-36.07f, 60.9f)}) {
+            float yaw = heading(lunar::center - p);
+            for (float side : {-1.f, 1.f})
+                solid(p + dir(yaw + pi * .5f) * (2.978f * side), .57f, .57f, 6.4f);
+        }
         // Reusable blade patches, with individual clumps scattered across the ground.
         for (int k = 0; k < 4; k++) {
             for (int j = 0; j < 37; j++) {
@@ -402,10 +620,50 @@ struct Valley {
         m.batches["fxball"] = m.batches.at("spark");
         m.batches["fxbar"] = m.batches.at("dye");
     }
+    void leaves(Meshes &m, const Prop &tree, V eye, float t) {
+        // A blade hangs briefly at the edge of the canopy, drifts in a gust,
+        // then settles. Use its own clock to freeze the landing point.
+        for (int j = 0; j < 19; j++) {
+            float seed = tree.pos.z * .913f + tree.pos.x * 1.42f + j * 2.39996f;
+            float age = fmodf(120.f + t * (.8f + .17f * cos(seed)) + float(j) * 4.383f + sin(seed) * 2, 12.f);
+            float elapsed = min(age, 8.14f), f = elapsed / 8.14f;
+            float phase = seed + elapsed * (2.27f + .38f * cos(seed));
+            V q = tree.pos + dir(seed) * tree.size.x * (2.34f + .57f * cos(seed * 7));
+            q += V{f * (3.7f + 2.82f * cos(seed * 5)) + .67f * sin(phase), 0,
+                   1.29f * cos(seed * 4 + f * 5) + .345f * sin(phase)};
+            float ground = field(q.x, q.z);
+            if (ground < .35f)
+                continue;
+            float height = max(0.f, (tree.pos.y + 5.67f * tree.size.y - ground) * (1 - f * (.72f + .28f * f)));
+            q.y = ground + .034f + height + .189f * sin(phase * 2) * smooth(height);
+            float scale =
+                smooth(age * 1.74f) * smooth((12 - age) * .93f) * smooth(((q - eye).length() - 1.12f) / 1.36f);
+            scale *= .603f + .251f * sin(seed * 7);
+            if (scale < .012f)
+                continue;
+            float roll = .89f * sin(phase * 1.61f) * smooth(height * 2.1f);
+            m.draw("sycamoreLeaf", S(scale) * Z(roll) * X(.7f * roll) * Y(seed + elapsed * 1.66f) * T(q),
+                   j % 3 ? rgb(0xffac27) : rgb(0xf66a14));
+        }
+    }
     void submit(Meshes &m, const Scene &scene, float t) {
         V eye = scene.pos();
-        for (string key : {"mountains", "land", "river", "falls"})
+        for (string key : {"mountains", "land", "falls"})
             m.draw(key, S(1));
+        // A conservative frustum check avoids a second landscape pass on dry streets.
+        V right{scene.right.x, scene.right.y, scene.right.z}, up{scene.up.x, scene.up.y, scene.up.z};
+        for (int z = -152; z <= 154; z += 6) {
+            float r = abs(z - 55) <= 17 ? 23.f : 11.8f;
+            V q = V{river(float(z)), 0, float(z)} - eye;
+            float f = dot(q, scene.forward());
+            if (f < -r || abs(dot(q, right.unit())) > f * right.length() + r * (1 + right.length()) ||
+                abs(dot(q, up.unit())) > f * up.length() + r * (1 + up.length()))
+                continue;
+            m.draw("river", S(1));
+            break;
+        }
+        if (dist(eye, lunar::center) < 38 && m.batches.at("river").items.empty())
+            m.draw("river", S(1));
         for (auto &p : props) {
             float d = dist(p.pos, eye);
             V a = scene.forward();
@@ -421,12 +679,55 @@ struct Valley {
                 continue;
             if (p.key == "wheat" && d > 53)
                 continue;
+            if ((p.key == "rushes" || p.key == "lotus") && d > 52)
+                continue;
             if (p.key == "rock" && d > 65 && p.size.x < 1)
                 continue;
-            m.draw(p.key == "oak" ? (d < 29 ? "oak0" : "oak1") : p.key, S(p.size) * Y(p.yaw) * T(p.pos), p.color);
+            if (p.key.starts_with("shingle") && (d > 37 || f < -3))
+                continue;
+            if (p.key.starts_with("ledge") && (d > 72 || f < -8))
+                continue;
+            Mat model = S(p.size) * Y(p.yaw) * T(p.pos);
+            m.draw(p.key == "oak" ? (d < 29 ? "oak0" : "oak1") : p.key, model, p.color);
+            if (p.key == "oak" && p.color.x > .85f && d < 33 && f > -7 && scene.frame.z == 0)
+                leaves(m, p, eye, t);
+            if (f >= -13 && d < 58) {
+                if (p.key == "pine")
+                    m.draw("firTips", model);
+                if (p.key == "mill")
+                    m.draw("millTrim", model);
+                if (p.key.starts_with("inn")) {
+                    m.draw("rearWork", model);
+                    float cs = cos(p.yaw), sn = sin(p.yaw);
+                    V flue = p.pos + V{cs * 2.34f - sn * 1.73f, 9.91f, -sn * 2.34f - cs * 1.73f} * p.size.x;
+                    for (int k = 0; k < 13; k++) {
+                        float drift = fmodf(.16f * t + k / 13.f + .5f + .43f * cos(p.pos.z), 1.f);
+                        float sway = t * .94f + drift * 5 + p.pos.x;
+                        V puff = flue + V{drift * (1.843f + .413f * cos(sway)), drift * 4.65f, .31f * sin(sway)};
+                        m.draw("fxmist", S(.58f + .92f * drift) * T(puff), rgb(0xa0adbd),
+                               (.013f + .049f * scene.sun.w) * smooth(8 * drift) * (1 - drift));
+                    }
+                }
+                if (p.key == "inn0")
+                    m.draw("joinery0", model);
+                if (p.key == "inn1")
+                    m.draw("joinery1", model);
+                if (p.key == "inn2")
+                    m.draw("joinery2", model);
+                if (p.key == "viaduct")
+                    m.draw("bridgeIvy", model);
+                if (p.key == "wall")
+                    m.draw("wallGarden", model);
+            }
+            if (f >= -16 && d < 89 && (p.key == "tower0" || p.key == "tower1"))
+                m.draw(p.key == "tower0" ? "balcony0" : "balcony1", model);
         }
-        for (V p : mills)
-            m.draw("sail", Z(t * .38f) * T(p + V{0, 7.6f, 2.81f}));
+        for (V p : mills) {
+            Mat rotor = Z(t * .38f) * T(p + V{0, 7.6f, 4.07f});
+            m.draw("sail", rotor);
+            if (dist(eye, p) < 70)
+                m.draw("sailTrim", rotor);
+        }
         mt19937 gen;
         uniform_real_distribution<float> u(0, 1);
         for (int z = int(eye.z) - 33; z < int(eye.z) + 34; z++) {
@@ -445,8 +746,12 @@ struct Valley {
                     if (sq(xx - 72) + sq(zz - 69) < 136 ||
                         min(pathWidth(xx, zz), innWalk(xx, zz)) < .21f + seed * .35f || field(xx, zz) < .32f)
                         continue;
+                    if (abs(zz - 32) < 3.6f && abs(xx - 28) < 15.5f)
+                        continue;
                     V p = land(xx, zz);
                     if (dot(p - eye, scene.forward()) < -1)
+                        continue;
+                    if ((xx < -32 && lunar::reach(xx, zz) < 14.85f) || (xx > 64 && aerie::radius(xx, zz) < 10.24f))
                         continue;
                     bool flower = seed < .072f + .065f * sin(xx * 1.36f + zz * .65f);
                     float h = (.56f + .75f * a) * sat((34 - sqrt(d2)) * .25f);
@@ -455,16 +760,23 @@ struct Valley {
                 }
             }
         }
-        for (int i = 0; i < 154; i++) {
-            float f = fmodf(t * .38f + i * .137f, 1);
-            V p{32 + 4.8f * sin(i * 7.f) + f * cos(i * 3.84f), .18f + f * 2.42f, 59.8f - f * 3 + cos(i * 1.6f)};
-            m.draw("fxmist", S(.82f + f * 2.3f) * T(p), rgb(0xb2faff), .11f * (1 - f));
-            m.draw("fxball", S(.043f * (1 - f)) * T(p + V{0, .24f, 0}), rgb(0xb7e8ff), .62f * (1 - f));
-        }
+        if (dist(eye, {32, 0, 59}) < 84)
+            for (int i = 0; i < 248; i++) {
+                float f = fmodf(t * (.69f + .21f * sin(i * 6.87f)) + i * .137f, 1);
+                V p{32.f + 4.8f * sin(i * 7.f) + f * cos(i * 3.84f), .13f + f * (1 - f) * (4 + 3 * sin(i * 3.3f)),
+                    59.8f - f * 3.4f + cos(i * 1.6f)};
+                if (i % 2 == 0)
+                    m.draw("fxmist", S(.66f + f * 1.77f) * T(p + V{0, f * .8f, 0}), rgb(0xb2faff),
+                           (.008f + .039f * scene.sun.w) * (1 - f));
+                m.draw("fxball", S(.033f * (1 - f)) * T(p), rgb(0xb7e8ff), (.19f + .55f * scene.sun.w) * (1 - f));
+            }
+        aerie::draw(m, scene, t);
         for (V lamp : lamps) {
             if (dist(lamp, eye) > 46)
                 continue;
             m.draw("fxmist", S(1.65f) * T(lamp), rgb(0xffa647), .38f * (1.13f - scene.sun.w));
         }
+        for (auto &[key, b] : m.batches)
+            b.scenery = unsigned(b.items.size());
     }
 };

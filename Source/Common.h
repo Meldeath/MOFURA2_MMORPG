@@ -123,6 +123,7 @@ struct Instance {
 struct Batch {
     unsigned start = 0, count = 0, offset = 0;
     vector<Instance> items;
+    unsigned scenery = 0;
 };
 struct Meshes {
     vector<Vertex> data;
@@ -152,13 +153,17 @@ struct Meshes {
         it->second.items.emplace_back(m, c, alpha);
     }
     void start() {
-        for (auto &[k, b] : batches)
+        for (auto &[k, b] : batches) {
             b.items.clear();
+            b.scenery = 0;
+        }
     }
 };
 struct Scene {
     Mofura::Renderer::Matrix4 vp, lv;
-    XMFLOAT4 eye, sun, right, up, fwd, frame, lights[8]{}, feet{};
+    XMFLOAT4 eye, sun, right, up, fwd, frame, lights[8]{}, feet{}, weather{}, cloud{}, winter{};
+    static constexpr int trackCount=24;
+    XMFLOAT4 tracks[trackCount]{};
     V pos() const { return {eye.x, eye.y, eye.z}; }
     V forward() const { return {fwd.x, fwd.y, fwd.z}; }
     void camera(V p, V target, V focus, float t, float day, float angle, float fov, float w, float h) {
@@ -179,6 +184,9 @@ struct Scene {
         fwd = {d.x, d.y, d.z, 0};
         eye = {p.x, p.y, p.z, t};
         frame = {1 / w, 1 / h, 0, 0};
+        weather = {};
+        cloud = {};
+        winter={};
         V a = V{-.74f * cos(angle), .84f, -.48f + .45f * sin(angle)}.unit();
         sun = {a.x, a.y, a.z, day};
         cam.Position = focus + a * 105;

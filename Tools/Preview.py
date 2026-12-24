@@ -16,19 +16,44 @@ def read(name):
         return np.frombuffer(f.readframes(f.getnframes()),'<i2').reshape(-1,2)/32768
 parser=argparse.ArgumentParser(description=__doc__)
 group=parser.add_mutually_exclusive_group()
+group.add_argument('--winter',action='store_true',help='Mix the first snowfall and bells')
+group.add_argument('--garden',action='store_true',help='Mix the four moon garden shots')
+group.add_argument('--weather',action='store_true',help='Mix the rain levels and six landscape cameras')
+group.add_argument('--scenery',action='store_true',help='Encode the six landscape cameras without characters or HUD')
 group.add_argument('--combat',action='store_true',help='Encode the three boss trials recorded with Starfall.exe --combat')
 group.add_argument('--song',action='store_true',help='Encode the continuous quest recorded with Starfall.exe --song')
 group.add_argument('--portraits',action='store_true',help='Encode the style and dialogue reel recorded with Starfall.exe --portraits')
 args=parser.parse_args()
-prefix='Combat' if args.combat else 'Song' if args.song else 'Portrait' if args.portraits else ''
-frames=1080 if args.portraits else 1350 if prefix else 1140
+prefix='Winter' if args.winter else 'Garden' if args.garden else 'Weather' if args.weather else 'Scenery' if args.scenery else 'Combat' if args.combat else 'Song' if args.song else 'Portrait' if args.portraits else ''
+frames=840 if args.garden else 1260 if args.winter or args.weather or args.scenery else 1080 if args.portraits else 1350 if prefix else 1140
 raw=out/(prefix+'Reel.ppm')
 soundtrack=out/(prefix+'Mix.wav')
 movie=root/(f'Starfall-{prefix}.mp4' if prefix else 'Starfall.mp4')
 assert raw.stat().st_size==frames*4320016, "Incomplete frame capture"
 n=frames*sr//30
 mix=read('haven')[:n]*.69
-if args.song:
+if args.garden:
+    breeze=read('breeze')
+    mix=mix*.118+read('grove')[:n]*.76+breeze[np.arange(n)%len(breeze)]*.31
+elif args.winter or args.weather or args.scenery:
+    t=np.arange(n)/sr
+    mix=read('midwinter')[:n]*.82 if args.winter else mix*.78
+    for clip,levels in [('breeze',[.09,.32,.14,.09,.21,.073]),
+                        ('river',[0,0,.293,.144,0,0]),
+                        ('cascade',[0,0,.016,.47,0,0])]:
+        bed=read(clip)
+        keys=[0.]
+        gain=[levels[0]]
+        for j in range(1,6):
+            keys.extend([j*7-.52,j*7+.52])
+            gain.extend([levels[j-1],levels[j]])
+        mix+=bed[np.arange(n)%len(bed)]*np.interp(t,keys,gain)[:,None]
+    if args.weather:
+        rain=np.loadtxt(out/'WeatherLevels.txt')
+        assert len(rain)==frames and rain.min()>=0 and rain.max()<=1
+        bed=read('rain')
+        mix+=bed[np.arange(n)%len(bed)]*np.interp(t*30,np.arange(frames),rain)[:,None]*.51
+elif args.song:
     # Lower the score for indoor passages so the notes stay clear.
     t=np.arange(n)/sr
     music=np.interp(t,[0,3.3,3.8,10.9,11.6,23.4,24,39.6,40.4],[1,1,.46,.46,1,1,.37,.37,1])

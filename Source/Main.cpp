@@ -6,6 +6,7 @@
 #include "Validation.h"
 #include "SongTour.h"
 #include "Showcase.h"
+#include "Movie.h"
 extern IMGUI_IMPL_API LRESULT ImGui_ImplWin32_WndProcHandler(HWND, UINT, WPARAM, LPARAM);
 static bool closing = false;
 LRESULT CALLBACK process(HWND wnd, UINT message, WPARAM a, LPARAM b) {
@@ -30,6 +31,160 @@ bool held(ImGuiKey k) {
 void update(Interface &ui, float dt) {
     auto &g = ui.g;
     auto &io = ImGui::GetIO();
+    auto &tour = ui.scenery;
+    if (tour.active) {
+        auto &d = tour.director;
+        d.notice = max(0.f, d.notice - dt);
+        if (d.worker && WaitForSingleObject(d.worker, 0) == WAIT_OBJECT_0) {
+            DWORD exitCode = 1;
+            GetExitCodeProcess(d.worker, &exitCode);
+            CloseHandle(d.worker);
+            d.worker = nullptr;
+            d.say(exitCode ? "영상 저장 오류   ·   Saved/Films 로그 확인"
+                           : "저장 완료   ·   Saved/Films/" + d.job + ".mp4");
+            d.notice = 6;
+        }
+        if (key(ImGuiKey_Escape) && d.preview) {
+            d.preview = d.hold = false;
+            tour.hidden = false;
+            return;
+        }
+        if (key(ImGuiKey_F4) || key(ImGuiKey_Escape)) {
+            tour.active = false;
+            ui.view.boom = -1;
+            ui.blockClick = true;
+            g.sound.update(ui.mode == Mode::Create ? V{} : g.hero.p, g.room.id);
+            return;
+        }
+        if (key(ImGuiKey_8)) {
+            tour.board(g.testing, g.world);
+            return;
+        }
+        if (key(ImGuiKey_C)) {
+            d.read(g.testing, g.world);
+            d.open = !d.open;
+            d.preview = d.hold = false;
+            tour.paused = true;
+            tour.hidden = false;
+            return;
+        }
+        if (key(ImGuiKey_F8))
+            tour.hidden = !tour.hidden;
+        if (d.open) {
+            if (key(ImGuiKey_F11) && (!g.testing || d.testExport)) {
+                tour.hidden = false;
+                if (d.worker)
+                    d.say("영상을 저장하고 있습니다");
+                else if (!d.preview && !d.seq.count())
+                    d.say("K로 구도를 먼저 저장하세요");
+                else if (!cinema::launch(d))
+                    d.say("영상 내보내기 시작 실패");
+                return;
+            }
+            if (key(ImGuiKey_Enter) || key(ImGuiKey_L)) {
+                if (d.preview) {
+                    d.preview = d.hold = false;
+                    tour.hidden = false;
+                } else if (key(ImGuiKey_L))
+                    d.start(cinema::example(g.world));
+                else
+                    d.start(d.seq);
+                return;
+            }
+            if (d.preview) {
+                if (key(ImGuiKey_Space))
+                    d.hold = !d.hold;
+                if (key(ImGuiKey_LeftArrow) || key(ImGuiKey_RightArrow)) {
+                    d.hold = true;
+                    d.playhead =
+                        clamp(d.playhead + (key(ImGuiKey_LeftArrow) ? -1.f : 1.f), 0.f, d.show.length() - .001f);
+                }
+                if (!d.hold)
+                    d.playhead = fmodf(d.playhead + dt, float(d.show.length()));
+                return;
+            }
+            if (d.seq.count() && (key(ImGuiKey_PageUp) || key(ImGuiKey_PageDown))) {
+                d.selected = (d.selected + d.seq.count() + (key(ImGuiKey_PageUp) ? -1 : 1)) % d.seq.count();
+                tour.restorePose(d.seq.marks[d.selected]);
+                return;
+            }
+            for (auto [code, op] : array<pair<ImGuiKey, int>, 7>{{{ImGuiKey_K, io.KeyShift ? 4 : 0},
+                                                                  {ImGuiKey_Z, 1},
+                                                                  {ImGuiKey_Backspace, 2},
+                                                                  {ImGuiKey_X, 3},
+                                                                  {ImGuiKey_UpArrow, 5},
+                                                                  {ImGuiKey_DownArrow, 6},
+                                                                  {ImGuiKey_Insert, 0}}}) {
+                if (key(code)) {
+                    d.edit(g.world, op);
+                    tour.paused = true;
+                    tour.flight.velocity = {};
+                    return;
+                }
+            }
+        }
+        if (key(ImGuiKey_Space)) {
+            if (tour.flight.active) {
+                tour.select(tour.index);
+                tour.paused = false;
+            } else
+                tour.paused = !tour.paused;
+        }
+        if (key(ImGuiKey_F10)) {
+            if (tour.light < 0)
+                tour.light = tour.grove ? 2 : tour.index == 5 ? 2 : tour.index == 4 ? 1 : tour.index == 1 ? 3 : 0;
+            tour.light = (tour.light + 1) % 4;
+        }
+        if (key(ImGuiKey_R))
+            tour.select(tour.index);
+        if (key(ImGuiKey_LeftArrow))
+            tour.select(tour.index - 1);
+        if (key(ImGuiKey_RightArrow))
+            tour.select(tour.index + 1);
+        if (key(ImGuiKey_7))
+            tour.switchGarden();
+        for (int k = 0; k < tour.count(); k++)
+            if (key(ImGuiKey(ImGuiKey_1 + k)))
+                tour.select(k);
+        if (ImGui::IsMouseDragging(0) || ImGui::IsMouseDragging(1)) {
+            tour.paused = true;
+            tour.yaw += io.MouseDelta.x * .0044f;
+            tour.pitch = clamp(tour.pitch - io.MouseDelta.y * .0044f, -1.46f, 1.46f);
+        }
+        tour.zoom = clamp(tour.zoom - 3.f * io.MouseWheel, -46.f, 31.f);
+        if (key(ImGuiKey_F5)) {
+            tour.changeSeason();
+            if (tour.weather.winter)
+                g.sound.play("windchime", .25f);
+        }
+        if (!tour.grove && !tour.weather.winter && key(ImGuiKey_Tab)) {
+            tour.stormRoute = !tour.stormRoute;
+            tour.weather = Weather{};
+            tour.select(tour.index);
+            tour.previousIndex = -1;
+        }
+        if (key(ImGuiKey_F7)) {
+            tour.pinned = false;
+            tour.weather.cycle();
+        }
+        V fly{float(held(ImGuiKey_D) - held(ImGuiKey_A)), float(held(ImGuiKey_E) - held(ImGuiKey_Q)),
+              float(held(ImGuiKey_W) - held(ImGuiKey_S))};
+        tour.fly(g.world, fly, io.KeyShift, dt);
+        tour.tick(dt, g.sound);
+        return;
+    }
+    if (key(ImGuiKey_8) && ui.mode == Mode::Game && !ui.view.dressing && !ui.view.photo && !g.dialog &&
+        !g.trial.active && !g.room.inside() && dist(g.hero.p, aerie::dock) < 17) {
+        tour.begin();
+        tour.weather.winter = ui.weather.winter;
+        tour.board(g.testing, g.world);
+        return;
+    }
+    if (key(ImGuiKey_F4) && !ui.view.dressing && !ui.view.photo && !ui.replace && !g.dialog && !g.trial.active &&
+        (ui.mode == Mode::Create || (ui.mode == Mode::Game && !g.room.playing))) {
+        tour.begin();
+        return;
+    }
     if (ui.view.dressing) {
         auto &v = ui.view;
         v.studioTime += dt;
@@ -67,9 +222,23 @@ void update(Interface &ui, float dt) {
     if (ui.mode == Mode::Create) {
         g.sound.reconnect();
         g.clock += dt;
+        if (key(ImGuiKey_F3) && ui.hasSave && !ui.replace) {
+            ui.showRecord(!ui.reviewing);
+            g.sound.play("menu", .25f);
+            return;
+        }
+        if (ui.reviewing)
+            for (int k = 0; k < 3; k++)
+                if (key(ImGuiKey(ImGuiKey_1 + k))) {
+                    ui.selectSlot(k);
+                    g.sound.play("menu", .25f);
+                    return;
+                }
         if (key(ImGuiKey_Escape)) {
             if (ui.replace)
                 ui.replace = false;
+            else if (ui.hasSave && !ui.reviewing)
+                ui.showRecord(true);
             else
                 ui.quit = true;
         }
@@ -124,6 +293,24 @@ void update(Interface &ui, float dt) {
         ui.blockClick = false;
     if (key(ImGuiKey_F8) && !ui.view.photo && !g.dialog && !g.room.playing)
         ui.hidden = !ui.hidden;
+    if (!g.room.inside() && !g.dialog) {
+        if (key(ImGuiKey_F5)) {
+            ui.weather.toggleWinter();
+            g.trailSnow = {};
+            g.trailSnow.active = ui.weather.winter;
+            g.sound.update(g.hero.p);
+            if (ui.weather.winter)
+                g.sound.play("windchime", .25f);
+            if (!ui.view.photo)
+                g.say(ui.weather.winter ? "아스텔의 첫눈    ·    F7  눈발 조절" : "겨울 풍경 종료");
+        }
+        if (key(ImGuiKey_F7)) {
+            ui.weather.cycle();
+            if (!ui.view.photo)
+                g.say(format("날씨  ·  {}", ui.weather.label()));
+        }
+        ui.weather.tick(dt, g.sound, -1, true, ui.view.photo);
+    }
     if (key(ImGuiKey_F10))
         g.solar += pi * .5f;
     if (key(ImGuiKey_F9) && !g.dialog && !ui.view.photo && !g.room.inside())
@@ -153,6 +340,7 @@ void update(Interface &ui, float dt) {
     in.use = key(ImGuiKey_F);
     in.hall = key(ImGuiKey_J);
     in.pet = key(ImGuiKey_K);
+    in.garden = key(ImGuiKey_U);
     if (g.room.inside()) {
         for (int k = 0; k < 4; k++)
             if (key(ImGuiKey(ImGuiKey_1 + k)))
@@ -495,33 +683,77 @@ void testSlots(ostream &report) {
     report << "PASS · independent slots and original save path" << endl;
 }
 int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, wchar_t *cmd, int) {
+    const wchar_t *testJob = wcsstr(cmd, L"--test-film=");
+    const wchar_t *job = testJob ? testJob : wcsstr(cmd, L"--film=");
+    bool demo = wcsstr(cmd, L"--director") != nullptr;
+    bool harbor = wcsstr(cmd, L"--harbor") != nullptr;
+    bool filming = job || demo || harbor;
+    string base = harbor ? "Saved/Validation/Harbor" : "Saved/Validation/Director";
+    if (job) {
+        wstring token = job + (testJob ? 12 : 7);
+        if (token.empty() || token.size() > 32 || token.find_first_not_of(L"0123456789") != wstring::npos)
+            return 1;
+        base = testJob ? "Saved/Validation/Films/" : "Saved/Films/";
+        for (wchar_t c : token)
+            base.push_back(static_cast<char>(c));
+    }
+    bool weatherReel = wcsstr(cmd, L"--weather") != nullptr;
+    bool gardenReel = wcsstr(cmd, L"--garden") != nullptr;
+    bool winterReel = wcsstr(cmd, L"--winter") != nullptr;
+    bool scenery = winterReel || gardenReel || weatherReel || wcsstr(cmd, L"--scenery") != nullptr;
     bool combat = wcsstr(cmd, L"--combat") != nullptr;
     bool song = !combat && wcsstr(cmd, L"--song") != nullptr;
     SongTour tour;
     bool portraits = !song && !combat && wcsstr(cmd, L"--portraits") != nullptr;
-    bool reel = portraits || song || combat || wcsstr(cmd, L"--reel") != nullptr;
-    int captureFrames = portraits ? portraitFrames : song ? SongTour::frames : combat ? duelFrames : reelFrames;
+    bool reel = filming || scenery || portraits || song || combat || wcsstr(cmd, L"--reel") != nullptr;
+    int captureFrames = gardenReel  ? LandscapeTour::gardenFrames
+                        : scenery   ? LandscapeTour::frames
+                        : portraits ? portraitFrames
+                        : song      ? SongTour::frames
+                        : combat    ? duelFrames
+                                    : reelFrames;
     bool soak = !reel && wcsstr(cmd, L"--soak") != nullptr;
+    bool gardenSoak = soak && wcsstr(cmd, L"--soak-garden") != nullptr;
+    bool winterSoak = soak && wcsstr(cmd, L"--soak-winter") != nullptr;
+    bool scenerySoak = winterSoak || gardenSoak || (soak && wcsstr(cmd, L"--soak-scenery") != nullptr);
+    int tourFrames = (gardenReel || gardenSoak) ? LandscapeTour::gardenFrames : LandscapeTour::frames;
     bool validate = !reel && !soak && wcsstr(cmd, L"--test") != nullptr;
     bool test = reel || soak || validate;
     try {
         wchar_t file[MAX_PATH];
         GetModuleFileNameW(nullptr, file, MAX_PATH);
         fs::current_path(fs::path(file).parent_path());
+        if (job && (fs::exists(base + ".mp4") || fs::exists(base + ".part.mp4")))
+            return 2;
         fs::create_directories("Saved/Validation");
-        if (reel)
-            ofstream(portraits ? "Saved/Validation/PortraitReel.ppm"
-                     : song    ? "Saved/Validation/SongReel.ppm"
-                     : combat  ? "Saved/Validation/CombatReel.ppm"
-                               : "Saved/Validation/Reel.ppm",
+        ofstream rainTrack;
+        if (weatherReel)
+            rainTrack.open("Saved/Validation/WeatherLevels.txt");
+        if (reel && !filming)
+            ofstream(winterReel    ? "Saved/Validation/WinterReel.ppm"
+                     : gardenReel  ? "Saved/Validation/GardenReel.ppm"
+                     : weatherReel ? "Saved/Validation/WeatherReel.ppm"
+                     : scenery     ? "Saved/Validation/SceneryReel.ppm"
+                     : portraits   ? "Saved/Validation/PortraitReel.ppm"
+                     : song        ? "Saved/Validation/SongReel.ppm"
+                     : combat      ? "Saved/Validation/CombatReel.ppm"
+                                   : "Saved/Validation/Reel.ppm",
                      ios::binary | ios::trunc);
-        ofstream report(soak        ? "Saved/Validation/soak.log"
-                        : portraits ? "Saved/Validation/portraits.log"
-                        : song      ? "Saved/Validation/song.log"
-                        : combat    ? "Saved/Validation/combat.log"
-                        : reel      ? "Saved/Validation/reel.log"
-                        : test      ? "Saved/Validation/test.log"
-                                    : "Saved/runtime.log");
+        ofstream report(filming       ? base + ".log"
+                        : winterReel  ? "Saved/Validation/winter.log"
+                        : winterSoak  ? "Saved/Validation/winter-soak.log"
+                        : gardenReel  ? "Saved/Validation/garden.log"
+                        : gardenSoak  ? "Saved/Validation/garden-soak.log"
+                        : weatherReel ? "Saved/Validation/weather.log"
+                        : scenerySoak ? "Saved/Validation/scenery-soak.log"
+                        : soak        ? "Saved/Validation/soak.log"
+                        : scenery     ? "Saved/Validation/scenery.log"
+                        : portraits   ? "Saved/Validation/portraits.log"
+                        : song        ? "Saved/Validation/song.log"
+                        : combat      ? "Saved/Validation/combat.log"
+                        : reel        ? "Saved/Validation/reel.log"
+                        : test        ? "Saved/Validation/test.log"
+                                      : "Saved/runtime.log");
         SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
         WNDCLASSW wc{};
         wc.hInstance = instance;
@@ -543,20 +775,48 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, wchar_t *cmd, int) {
             g.testing = test;
             meshes.load();
             g.world.shape(meshes);
+            Weather::build(meshes);
+            g.garden.build(meshes, g.world);
             g.init();
             report << "Mofura2 D3D12 · vertices " << meshes.data.size() << ", props " << g.world.props.size()
                    << endl;
             if (validate) {
+                LandscapeTour film;
+                for (int frame = 0; frame < LandscapeTour::gardenFrames; frame++) {
+                    film.seek(frame, false, true);
+                    auto p = film.position(film.current(), film.progress());
+                    check(p.y > max(0.f, field(p.x, p.z)) + .28f && !g.world.blocked(p, .18f),
+                          format("Garden camera obstacle at frame {} ({:.2f}, {:.2f}, {:.2f})", frame, p.x, p.y,
+                                 p.z));
+                }
+                report << "PASS · 840 garden camera positions" << endl;
+                for (int frame = 0; frame < LandscapeTour::frames; frame++) {
+                    film.seek(frame, false, false, true);
+                    auto p = film.position(film.current(), film.progress());
+                    check(p.y > max(0.f, field(p.x, p.z)) + .28f && !g.world.blocked(p, .18f),
+                          format("Winter camera obstacle at frame {} ({:.2f}, {:.2f}, {:.2f})", frame, p.x, p.y,
+                                 p.z));
+                }
+                report << "PASS · 1260 winter camera positions" << endl;
                 verify(g, report);
                 testSlots(report);
                 verifyHalls(g, report);
+                verifyGarden(g, report);
+                verifyWinter(g, report);
+                verifyFlight(g, report);
+                verifyDirector(g, report);
+                verifyHarbor(g, report);
                 verifyPortraits(report);
             }
-            if (reel)
-                g.sound.score.open(portraits ? "Saved/Validation/PortraitScore.txt"
-                                   : song    ? "Saved/Validation/SongScore.txt"
-                                   : combat  ? "Saved/Validation/CombatScore.txt"
-                                             : "Saved/Validation/Score.txt");
+            if (reel && !filming)
+                g.sound.score.open(winterReel    ? "Saved/Validation/WinterScore.txt"
+                                   : gardenReel  ? "Saved/Validation/GardenScore.txt"
+                                   : weatherReel ? "Saved/Validation/WeatherScore.txt"
+                                   : scenery     ? "Saved/Validation/SceneryScore.txt"
+                                   : portraits   ? "Saved/Validation/PortraitScore.txt"
+                                   : song        ? "Saved/Validation/SongScore.txt"
+                                   : combat      ? "Saved/Validation/CombatScore.txt"
+                                                 : "Saved/Validation/Score.txt");
             star::Renderer r;
             r.init(wnd, w, h, meshes);
             g.sound.init(test);
@@ -566,13 +826,31 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, wchar_t *cmd, int) {
                     auto voice = testDevice.Play(g.sound.clips.at("haven"), {0, 1, true});
                     check(voice && testDevice.IsPlaying(voice), "Audio voice");
                     testDevice.Stop(voice);
-                    report << "PASS · 27 WAV files, XAudio2 voice playback (silent)" << endl;
+                    report << "PASS · " << g.sound.clips.size() << " WAV files, XAudio2 voice playback (silent)"
+                           << endl;
                 } else
-                    report << "SKIP · XAudio2 unavailable. 27 WAV files decoded." << endl;
+                    report << "SKIP · XAudio2 unavailable. " << g.sound.clips.size() << " WAV files decoded."
+                           << endl;
             }
             View view{g, meshes};
             Interface ui{g, view};
             ui.init();
+            ui.scenery.director.testExport = validate && wcsstr(cmd, L"--test-export");
+            cinema::Movie movie;
+            if (filming) {
+                cinema::Sequence sequence;
+                if (job) {
+                    check(sequence.load(base + ".json", g.world, true) && sequence.count() > 0,
+                          "Invalid camera sequence");
+                } else
+                    sequence = harbor ? cinema::Sequence::airship(wcsstr(cmd, L"--harbor-snow") != nullptr)
+                                      : cinema::example(g.world);
+                ui.scenery.begin(true);
+                ui.scenery.director.start(sequence);
+                captureFrames = sequence.length() * cinema::Movie::fps;
+                movie.begin(base + ".mp4", captureFrames);
+                report << "Encoding " << captureFrames << " frames" << endl;
+            }
             if (test) {
                 ui.hasSave = false;
                 g.testing = true;
@@ -586,6 +864,10 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, wchar_t *cmd, int) {
             auto then = chrono::steady_clock::now();
             auto start = then;
             double cpu = 0;
+            json sceneryBefore;
+            V positionBefore;
+            float clockBefore = 0;
+            unsigned mirrorsBefore = 0;
             for (int i = 0; !ui.quit && !closing; i++) {
                 MSG msg{};
                 while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
@@ -594,9 +876,10 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, wchar_t *cmd, int) {
                 }
                 if (closing)
                     break;
-                bool soakSong = soak && i >= 3 * reelFrames;
+                bool soakSong = soak && !scenerySoak && i >= 3 * reelFrames;
                 int subframe = soakSong ? i - 3 * reelFrames : i;
-                int half = (soakSong ? SongTour::frames : reelFrames) / 2;
+                int half =
+                    scenerySoak ? LandscapeTour::framesPerShot : (soakSong ? SongTour::frames : reelFrames) / 2;
                 if (soak && subframe % half == 0) {
                     unsigned stage = (subframe / half) % 2;
                     RECT target{0, 0, stage ? 1280 : 1600, stage ? 720 : 900};
@@ -753,6 +1036,177 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, wchar_t *cmd, int) {
                         io.AddKeyEvent(ImGuiKey_P, i % 2 == 1);
                     if (i >= 203 && i <= 210)
                         io.AddKeyEvent(ImGuiKey(ImGuiKey_1 + (i - 203) / 2), i % 2 == 1);
+                    if (i == 213) {
+                        Profile p;
+                        p.name = "은하";
+                        p.race = 4;
+                        p.job = 1;
+                        p.dye = 3;
+                        p.quest = 12;
+                        p.coins = 340;
+                        p.xp = 912;
+                        p.delivery = 3;
+                        p.song = 2;
+                        p.whale = true;
+                        p.mount = 3;
+                        p.style = {1, 4, 3, true};
+                        json record = p;
+                        record["location"] = {67.0, 62.0};
+                        record["version"] = 1;
+                        record["extra"] = "preserve";
+                        g.file = g.slotFile(2, true);
+                        check(g.writeRecord(record), "Prepare saved character");
+                        g.hero = Profile{};
+                        g.hero.dye = 2;
+                        g.clock = 2.06f;
+                        ui.readSlots(true);
+                        ui.selectSlot(2);
+                    }
+                    if (i >= 215 && i <= 220) {
+                        auto key = array<ImGuiKey, 3>{ImGuiKey_1, ImGuiKey_3, ImGuiKey_F2}[(i - 215) / 2];
+                        io.AddKeyEvent(key, i % 2 == 1);
+                    }
+                    if (i == 221 || i == 222) {
+                        io.AddMousePosEvent(227, 454);
+                        io.AddMouseButtonEvent(0, i == 221);
+                    }
+                    if (i >= 223 && i <= 232) {
+                        auto key = array<ImGuiKey, 5>{ImGuiKey_Enter, ImGuiKey_F3, ImGuiKey_F3, ImGuiKey_F6,
+                                                      ImGuiKey_Escape}[(i - 223) / 2];
+                        io.AddKeyEvent(key, i % 2 == 1);
+                    }
+                    if (i == 233 || i == 234) {
+                        io.AddMousePosEvent(800, 650);
+                        io.AddMouseButtonEvent(0, i == 233);
+                    }
+                    if (i == 235 || i == 236) {
+                        io.AddMousePosEvent(209, 480);
+                        io.AddMouseButtonEvent(0, i == 235);
+                    }
+                    if (i >= 237 && i <= 240)
+                        io.AddKeyEvent(i < 239 ? ImGuiKey_3 : ImGuiKey_Enter, i % 2 == 1);
+                    if (i == 241) {
+                        sceneryBefore = g.hero;
+                        positionBefore = g.hero.p;
+                        clockBefore = g.clock;
+                        mirrorsBefore = r.reflectedFrames;
+                    }
+                    if (i >= 241 && i <= 250) {
+                        auto button = array<ImGuiKey, 5>{ImGuiKey_F4, ImGuiKey_4, ImGuiKey_Space, ImGuiKey_F10,
+                                                         ImGuiKey_F8}[(i - 241) / 2];
+                        io.AddKeyEvent(button, i % 2 == 1);
+                    }
+                    if (i >= 251 && i <= 254)
+                        io.AddKeyEvent(ImGuiKey_Tab, i % 2 == 1);
+                    for (auto [frame, key] : array<pair<int, ImGuiKey>, 8>{{{423, ImGuiKey_F4},
+                                                                            {425, ImGuiKey_7},
+                                                                            {427, ImGuiKey_F5},
+                                                                            {429, ImGuiKey_F7},
+                                                                            {431, ImGuiKey_F7},
+                                                                            {433, ImGuiKey_F7},
+                                                                            {435, ImGuiKey_Escape},
+                                                                            {437, ImGuiKey_F5}}})
+                        if (i == frame || i == frame + 1)
+                            io.AddKeyEvent(key, i == frame);
+                    for (auto [frame, key] : array<pair<int, ImGuiKey>, 19>{{{514, ImGuiKey_F4},
+                                                                             {516, ImGuiKey_C},
+                                                                             {518, ImGuiKey_K},
+                                                                             {520, ImGuiKey_UpArrow},
+                                                                             {522, ImGuiKey_2},
+                                                                             {524, ImGuiKey_K},
+                                                                             {526, ImGuiKey_PageUp},
+                                                                             {528, ImGuiKey_DownArrow},
+                                                                             {530, ImGuiKey_X},
+                                                                             {532, ImGuiKey_Backspace},
+                                                                             {534, ImGuiKey_Z},
+                                                                             {536, ImGuiKey_Enter},
+                                                                             {538, ImGuiKey_Space},
+                                                                             {540, ImGuiKey_RightArrow},
+                                                                             {542, ImGuiKey_Enter},
+                                                                             {544, ImGuiKey_L},
+                                                                             {546, ImGuiKey_Escape},
+                                                                             {548, ImGuiKey_C},
+                                                                             {550, ImGuiKey_Escape}}})
+                        if (i == frame || i == frame + 1)
+                            io.AddKeyEvent(key, i == frame);
+                    if (ui.scenery.director.testExport && (i == 547 || i == 548))
+                        io.AddKeyEvent(ImGuiKey_F11, i == 547);
+                    for (auto [frame, key] : array<pair<int, ImGuiKey>, 8>{{{552, ImGuiKey_F4},
+                                                                            {554, ImGuiKey_8},
+                                                                            {556, ImGuiKey_Space},
+                                                                            {558, ImGuiKey_RightArrow},
+                                                                            {578, ImGuiKey_F4},
+                                                                            {580, ImGuiKey_M},
+                                                                            {586, ImGuiKey_8},
+                                                                            {594, ImGuiKey_F4}}})
+                        if (i == frame || i == frame + 1)
+                            io.AddKeyEvent(key, i == frame);
+                    if (i == 580)
+                        g.hero.quest = 8;
+                    if (i == 582 || i == 583) {
+                        io.AddMousePosEvent(1104, 512);
+                        io.AddMouseButtonEvent(0, i == 582);
+                    }
+                    if (i == 440 || i == 514 || i == 552 || i == 586) {
+                        positionBefore = g.hero.p;
+                        clockBefore = g.clock;
+                        sceneryBefore = g.hero;
+                    }
+                    for (auto [frame, key] : array<pair<int, ImGuiKey>, 6>{{{440, ImGuiKey_F4},
+                                                                            {442, ImGuiKey_5},
+                                                                            {484, ImGuiKey_F5},
+                                                                            {490, ImGuiKey_F8},
+                                                                            {510, ImGuiKey_Space},
+                                                                            {512, ImGuiKey_Escape}}})
+                        if (i == frame || i == frame + 1)
+                            io.AddKeyEvent(key, i == frame);
+                    if (i == 444 || i == 482) {
+                        io.AddKeyEvent(ImGuiKey_E, i == 444);
+                        io.AddKeyEvent(ImGuiKey_W, i == 444);
+                    }
+                    if (i == 339) {
+                        g.travel(land(0, 0));
+                        g.yaw = 0;
+                        view.boom = -1;
+                    }
+                    for (auto [frame, key] : array<pair<int, ImGuiKey>, 8>{{{339, ImGuiKey_F5},
+                                                                            {390, ImGuiKey_F7},
+                                                                            {392, ImGuiKey_F7},
+                                                                            {394, ImGuiKey_F4},
+                                                                            {396, ImGuiKey_F5},
+                                                                            {417, ImGuiKey_Escape},
+                                                                            {419, ImGuiKey_F5},
+                                                                            {421, ImGuiKey_F7}}})
+                        if (i == frame || i == frame + 1)
+                            io.AddKeyEvent(key, i == frame);
+                    if (i == 340 || i == 388)
+                        io.AddKeyEvent(ImGuiKey_W, i == 340);
+                    if (i == 335 || i == 336)
+                        io.AddKeyEvent(ImGuiKey_M, i == 335);
+                    if (i == 337 || i == 338) {
+                        io.AddMousePosEvent(1105, 579);
+                        io.AddMouseButtonEvent(0, i == 337);
+                    }
+                    if (i == 333 || i == 334)
+                        io.AddKeyEvent(ImGuiKey_F, i == 333);
+                    if (i == 269 || i == 270)
+                        io.AddKeyEvent(ImGuiKey_Escape, i == 269);
+                    for (auto [frame, key] : array<pair<int, ImGuiKey>, 14>{{{306, ImGuiKey_F4},
+                                                                             {308, ImGuiKey_7},
+                                                                             {322, ImGuiKey_Escape},
+                                                                             {324, ImGuiKey_U},
+                                                                             {326, ImGuiKey_M},
+                                                                             {328, ImGuiKey_Escape},
+                                                                             {271, ImGuiKey_F7},
+                                                                             {273, ImGuiKey_F7},
+                                                                             {276, ImGuiKey_F4},
+                                                                             {278, ImGuiKey_F7},
+                                                                             {280, ImGuiKey_F7},
+                                                                             {300, ImGuiKey_Escape},
+                                                                             {302, ImGuiKey_F7},
+                                                                             {304, ImGuiKey_F7}}})
+                        if (i == frame || i == frame + 1)
+                            io.AddKeyEvent(key, i == frame);
                     if (i >= 174 && i < 194) {
                         int k = i - 174;
                         view.cleanPortrait = true;
@@ -766,7 +1220,25 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, wchar_t *cmd, int) {
                 }
                 ImGui::NewFrame();
                 string capture;
-                if (portraits)
+                if (filming) {
+                    ui.scenery.director.playhead = i / 30.f;
+                    capture = "film";
+                } else if (scenery || scenerySoak) {
+                    if (!i)
+                        ui.scenery.begin(true);
+                    ui.scenery.seek(i % tourFrames, weatherReel || (scenerySoak && !gardenSoak && !winterSoak),
+                                    gardenReel || gardenSoak, winterReel || winterSoak);
+                    if (weatherReel)
+                        rainTrack << ui.scenery.weather.level.y << "\n";
+                    g.sound.recordAt = i / 30.f;
+                    if (scenery)
+                        capture = winterReel    ? "Saved/Validation/WinterReel.ppm"
+                                  : gardenReel  ? "Saved/Validation/GardenReel.ppm"
+                                  : weatherReel ? "Saved/Validation/WeatherReel.ppm"
+                                                : "Saved/Validation/SceneryReel.ppm";
+                    if (i % LandscapeTour::framesPerShot == 0)
+                        report << "Scene " << ui.scenery.index + 1 << " · " << ui.scenery.current().place << endl;
+                } else if (portraits)
                     portraitShowcase(ui, i, capture, report);
                 else if (song || soakSong) {
                     int shot = subframe % SongTour::frames;
@@ -800,8 +1272,11 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, wchar_t *cmd, int) {
                 else if (GetForegroundWindow() == wnd) {
                     update(ui, dt);
                     if (key(ImGuiKey_F12))
-                        capture =
-                            format("Saved/{}-{}.png", view.dressing ? "Portrait" : "Photo", GetTickCount64());
+                        capture = format("Saved/{}-{}.png",
+                                         ui.scenery.active ? "Landscape"
+                                         : view.dressing   ? "Portrait"
+                                                           : "Photo",
+                                         GetTickCount64());
                 }
                 if (validate && i == 98)
                     capture = "Saved/Validation/trial.ppm";
@@ -831,14 +1306,153 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, wchar_t *cmd, int) {
                         capture = "Saved/Validation/Portrait.png";
                     if (i >= 174 && i < 194)
                         capture = format("Saved/Validation/face-{:02}.ppm", i - 174);
+                    if (i == 214)
+                        capture = "Saved/Validation/records.ppm";
+                    if (i == 224)
+                        capture = "Saved/Validation/restyled.ppm";
+                    if (i == 243)
+                        capture = "Saved/Validation/scenic-controls.ppm";
+                    if (i >= 251 && i <= 268) {
+                        if (i == 251 || i == 253)
+                            check(ui.scenery.stormRoute == (i == 253), "Tab route switch");
+                        int k = i - 251;
+                        ui.scenery.seek((k / 3) * LandscapeTour::framesPerShot +
+                                        array<int, 3>{0, 105, 209}[k % 3]);
+                        capture = format("Saved/Validation/scenic-{:02}.ppm", k);
+                    }
                 }
-                view.camera(float(r.w), float(r.h), ui.mode == Mode::Create);
-                view.submit(ui.mode == Mode::Create);
+                if (validate) {
+                    if (i == 109 || i == 117)
+                        ui.weather.level = {.42f, 1, 1};
+                    if (i == 110 || i == 118)
+                        ui.weather.level = {};
+                    if (i == 109)
+                        capture = "Saved/Validation/wet-trial.ppm";
+                    if (i == 275) {
+                        ui.weather.tick(2, g.sound);
+                        capture = "Saved/Validation/wet-game.ppm";
+                    }
+                    if (i == 281) {
+                        ui.scenery.weather.tick(2, g.sound, ui.scenery.phase);
+                        capture = "Saved/Validation/wet-controls.ppm";
+                    }
+                    if (i >= 282 && i < 300) {
+                        int k = i - 282;
+                        ui.scenery.weather.kind = Weather::Auto;
+                        ui.scenery.hidden = true;
+                        ui.scenery.seek((k / 3) * LandscapeTour::framesPerShot + array<int, 3>{0, 105, 209}[k % 3],
+                                        true);
+                        capture = format("Saved/Validation/wet-{:02}.ppm", k);
+                    }
+                }
+                if (validate) {
+                    if (i == 555)
+                        capture = "Saved/Validation/airship-controls.ppm";
+                    if (i == 581)
+                        capture = "Saved/Validation/airship-map.ppm";
+                    if (i == 585)
+                        capture = "Saved/Validation/airship-dock.ppm";
+                    if ((i >= 560 && i < 578) || (i >= 588 && i < 594)) {
+                        auto &s = ui.scenery;
+                        s.hidden = true;
+                        bool snow = i >= 588;
+                        int shot = snow ? i - 588 : i - 560;
+                        s.director.playhead =
+                            snow ? shot * 6 + 2.75f : shot / 3 * 6 + array<float, 3>{.02f, 3.f, 5.94f}[shot % 3];
+                        capture = format("Saved/Validation/airship-{}-{:02}.ppm", snow ? "snow" : "sun", shot);
+                    }
+                    if (i == 531)
+                        capture = "Saved/Validation/director-editor.ppm";
+                    if (i == 541)
+                        capture = "Saved/Validation/director-play.ppm";
+                    if (i == 489)
+                        capture = "Saved/Validation/winter-flight.ppm";
+                    if (i == 506)
+                        capture = "Saved/Validation/winter-lookout.ppm";
+                    if (i == 428 || i == 432 || i == 434) {
+                        check(ui.scenery.active && ui.scenery.grove && ui.scenery.weather.winter,
+                              "Winter garden selection");
+                        ui.scenery.hidden = true;
+                        ui.scenery.select(3);
+                        ui.scenery.phase = 6.65f;
+                        ui.scenery.weather.tick(2, g.sound, 27.65f, false);
+                        capture = i == 428   ? "Saved/Validation/winter-orchard.ppm"
+                                  : i == 432 ? "Saved/Validation/winter-blizzard.ppm"
+                                             : "Saved/Validation/winter-clear.ppm";
+                    }
+                    if (i == 389)
+                        capture = "Saved/Validation/winter-trail.ppm";
+                    if (i == 397)
+                        capture = "Saved/Validation/winter-controls.ppm";
+                    if (i >= 398 && i <= 415) {
+                        int k = i - 398;
+                        ui.scenery.hidden = true;
+                        ui.scenery.seek(k / 3 * LandscapeTour::framesPerShot + array<int, 3>{0, 105, 209}[k % 3],
+                                        false, false, true);
+                        capture = format("Saved/Validation/winter-{:02}.ppm", k);
+                    }
+                    if (i == 309) {
+                        check(ui.scenery.grove && ui.scenery.active, "Garden course");
+                        capture = "Saved/Validation/garden-controls.ppm";
+                    }
+                    if (i >= 310 && i < 322) {
+                        int k = i - 310;
+                        ui.scenery.hidden = true;
+                        ui.scenery.seek(k / 3 * LandscapeTour::framesPerShot + array<int, 3>{0, 105, 209}[k % 3],
+                                        false, true);
+                        capture = format("Saved/Validation/garden-{:02}.ppm", k);
+                    }
+                    if (i == 330) {
+                        g.travel(lunar::goal(0));
+                        g.yaw = 0;
+                        view.boom = -1;
+                        g.toastTime = 0;
+                    }
+                    if (i == 332)
+                        capture = "Saved/Validation/garden-action.ppm";
+                    if (i == 325)
+                        capture = "Saved/Validation/garden-guide.ppm";
+                    if (i == 327)
+                        capture = "Saved/Validation/garden-map.ppm";
+                }
+                if (ui.scenery.active)
+                    ui.scenery.render(g, meshes, view.scene, float(r.w), float(r.h), !test);
+                else {
+                    view.camera(float(r.w), float(r.h), ui.mode == Mode::Create);
+                    view.submit(ui.mode == Mode::Create);
+                    if (ui.mode != Mode::Create)
+                        g.garden.submit(view.scene, meshes, g.hero.mirrors, g.lunarMotion, g.hero.gardenGuide);
+                }
+                if (!ui.scenery.active && ui.mode != Mode::Create)
+                    ui.weather.submit(view.scene, meshes, true);
+                if (!ui.scenery.active && ui.mode != Mode::Create)
+                    g.trailSnow.apply(view.scene);
+                if (!test)
+                    g.sound.precipitation(view.scene.weather.y, view.scene.winter.x > 0, view.scene.cloud.y);
+                if (!test) {
+                    auto &d = ui.scenery.director;
+                    g.sound.airship(ui.scenery.active && d.preview && d.show.voyage,
+                                    d.hold || GetForegroundWindow() != wnd, d.playhead);
+                }
+                if (filming || scenery || scenerySoak) {
+                    auto eye = view.scene.pos();
+                    check(eye.y > max(0.f, field(eye.x, eye.z)) + .28f && !g.world.blocked(eye, .18f),
+                          format("Landscape crossing at frame {}", i));
+                    for (auto &[name, b] : meshes.batches)
+                        if (name != "wishlight" && !name.starts_with("fx"))
+                            check(b.items.size() == b.scenery, format("Unexpected object {}", name));
+                }
                 ui.draw();
                 ImGui::Render();
                 if (i > 57)
                     cpu += chrono::duration<double>(chrono::steady_clock::now() - now).count();
                 r.render(view.scene, meshes, capture);
+                if (filming) {
+                    movie.write(i, r.filmFrame, ui.scenery.director.current, g.sound,
+                                ui.scenery.director.show.voyage);
+                    if (i % 30 == 0)
+                        report << i << " / " << captureFrames << endl;
+                }
                 if (capture.ends_with(".png")) {
                     if (test)
                         check(r.photoSaved, "PNG capture failed");
@@ -851,6 +1465,13 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, wchar_t *cmd, int) {
                 if (validate && i == 57)
                     start = chrono::steady_clock::now();
                 if (reel && i == captureFrames - 1) {
+                    if (filming)
+                        movie.finish(!job);
+                    if (weatherReel)
+                        check(r.shelterFrames == LandscapeTour::wetFrames(), "Rain coverage");
+                    if (scenery)
+                        report << "Reflected frames " << r.reflectedFrames << " · rain cover " << r.shelterFrames
+                               << endl;
                     report << "PASS · " << captureFrames << " frames written" << endl;
                     break;
                 }
@@ -867,7 +1488,20 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, wchar_t *cmd, int) {
                                      mem.PrivateUsage / 1048576.,
                                      chrono::duration<double>(chrono::steady_clock::now() - start).count())
                            << endl;
-                    if (i + 1 == (reelFrames + SongTour::frames) * 3) {
+                    if (scenerySoak && i + 1 == 3 * tourFrames) {
+                        check(r.reflectedFrames >= LandscapeTour::framesPerShot * 6, "Missing water reflections");
+                        check(r.shelterFrames == (winterSoak   ? 3 * tourFrames
+                                                  : gardenSoak ? 0
+                                                               : 3 * LandscapeTour::wetFrames()),
+                              "Missing rain protection");
+                        report << "Rain cover frames " << r.shelterFrames << endl;
+                        report << (winterSoak   ? "PASS · 3 winter runs, 17 resizes, "
+                                   : gardenSoak ? "PASS · 3 garden runs, 11 resizes, "
+                                                : "PASS · 3 landscape runs, 17 resizes, ")
+                               << r.reflectedFrames << " reflected frames" << endl;
+                        break;
+                    }
+                    if (!scenerySoak && i + 1 == (reelFrames + SongTour::frames) * 3) {
                         report << "PASS · 6 complete runs, 11 resizes" << endl;
                         break;
                     }
@@ -990,7 +1624,221 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, wchar_t *cmd, int) {
                         check(!view.photo && view.mood == 0 && g.clock > 3.5f, "Photo mode exit");
                         report << "PASS · P photo, four poses, frozen time and resume" << endl;
                         ui.mode = Mode::Create;
-                        break;
+                    }
+                    if (i == 214)
+                        check(ui.reviewing && g.hero.whale && g.hero.style.cut == 1 && g.hero.quest == 12,
+                              "Preview saved hero");
+                    if (i == 216)
+                        check(ui.reviewing && ui.selected == 0 && !g.hero.whale, "Preview first slot");
+                    if (i == 222)
+                        check(ui.reviewing && view.dressing && view.preview.cut == 3 && g.hero.style.cut == 1,
+                              "Edit saved portrait");
+                    if (i == 224) {
+                        auto disk = json::parse(ifstream(g.slotFile(2, true)));
+                        check(!view.dressing && ui.reviewing &&
+                                  disk.at("style").get<Appearance>() == Appearance{3, 4, 3, true} &&
+                                  disk.at("location") == json::array({67., 62.}) &&
+                                  disk.at("extra") == "preserve" && disk.at("coins") == 340 &&
+                                  disk.at("whale") == true,
+                              "Appearance-only write");
+                    }
+                    if (i == 226)
+                        check(!ui.reviewing && g.hero.dye == 2 && g.hero.quest == 0 && !g.hero.whale,
+                              "Restore draft");
+                    if (i == 228)
+                        check(ui.reviewing && g.hero.style.cut == 3 && g.hero.quest == 12,
+                              "Restore saved appearance");
+                    if (i == 232)
+                        check(g.trial.active && ui.mode == Mode::Pause, "Pause practice from a record");
+                    if (i == 234)
+                        check(ui.reviewing && !g.trial.active && ui.mode == Mode::Create && g.hero.coins == 340,
+                              "Trial returned to record");
+                    if (i == 236)
+                        check(ui.selected == 1 && ui.reviewing && g.hero.coins == 123, "Click slot");
+                    if (i == 240) {
+                        check(ui.mode == Mode::Game && !ui.reviewing && g.hero.style.cut == 3 &&
+                                  g.hero.coins == 340 && g.hero.whale,
+                              "Resume selected character");
+                        report << "PASS · saved hero preview, 1-3 and click, F2 appearance only, F3 draft, trial, "
+                                  "resume · 2 extra views"
+                               << endl;
+                    }
+                    if (i == 244)
+                        check(ui.scenery.active && ui.scenery.index == 3, "F4 and view select");
+                    if (i == 250)
+                        check(ui.scenery.hidden && ui.scenery.paused && ui.scenery.light == 1,
+                              "Landscape controls");
+                    if (i >= 251 && i <= 268) {
+                        auto eye = view.scene.pos();
+                        check(eye.y > max(0.f, field(eye.x, eye.z)) + .3f && !g.world.blocked(eye, .21f),
+                              format("Landscape camera blocked {}", i - 251));
+                        for (auto &[name, b] : meshes.batches)
+                            if (name != "wishlight" && !name.starts_with("fx"))
+                                check(b.items.size() == b.scenery, format("Unexpected scenery geometry {}", name));
+                    }
+                    if (i == 269) {
+                        check(!ui.scenery.active && ui.mode == Mode::Game && json(g.hero) == sceneryBefore &&
+                                  (g.hero.p - positionBefore).length() == 0 && g.clock == clockBefore,
+                              "Scenery state isolation");
+                        check(r.reflectedFrames >= mirrorsBefore + 6, "Missing reflection passes");
+                        report << "PASS · F4, six animated views, camera clearance, pause, lighting, HUD, exit, "
+                                  "state isolation · 19 views"
+                               << endl;
+                    }
+                    if (i == 109 || i == 275 || i == 281 || i == 300)
+                        check(view.scene.weather.y > .99f && meshes.batches.at("fxRain").items.size() == 1,
+                              "Rain batch");
+                    if (i == 117)
+                        check(!view.scene.weather.y && meshes.batches.at("fxRain").items.empty(),
+                              "Indoor precipitation");
+                    if (i == 271 || i == 273)
+                        check(ui.weather.kind == (i == 271 ? Weather::Mist : Weather::Rain), "F7 in game");
+                    if (i == 278 || i == 280)
+                        check(ui.scenery.weather.kind == (i == 278 ? Weather::Mist : Weather::Rain),
+                              "F7 in gallery");
+                    if (i == 302)
+                        check(ui.weather.kind == Weather::Clear, "F7 clear");
+                    if (i == 305) {
+                        check(ui.weather.kind == Weather::Auto && !ui.scenery.active, "Restore automatic weather");
+                        Weather climate;
+                        bool raining = false, dry = false;
+                        for (int frame = 0; frame < 186 * 60; frame++) {
+                            V old = climate.level;
+                            climate.tick(1.f / 60, g.sound);
+                            check((old - climate.level).length() < .002f, "Abrupt weather transition");
+                            if (climate.level.y > .98f)
+                                raining = true;
+                            if (raining && climate.level.z < .001f)
+                                dry = true;
+                        }
+                        check(raining && dry, "Full rainfall cycle");
+                        report << "PASS · Tab route switch, full outdoor weather cycle, dry streets after rain"
+                               << endl;
+                        check(Weather::journey(52).x > .42f && Weather::journey(110).y > .99f &&
+                                  Weather::journey(147).y == 0 && Weather::journey(147).z > .96f &&
+                                  Weather::journey(184).length() == 0,
+                              "Weather cycle");
+                        report << "PASS · F7 cycle, independent tour and journey, dry interior, rain during "
+                                  "combat, puddles after storm · 21 views"
+                               << endl;
+                    }
+                    if (i == 329) {
+                        check(ui.mode == Mode::Game && g.hero.gardenGuide && !ui.scenery.active,
+                              "Garden navigation controls");
+                    }
+                    if (i == 334) {
+                        check(g.hero.mirrors == 1, "F at mirror");
+                        g.hero.mirrors = lunar::finish;
+                        g.hero.gardenGuide = false;
+                        g.travel(land(0, 0));
+                    }
+                    if (i == 338) {
+                        check(ui.mode == Mode::Game && dist(g.hero.p, lunar::arrival) < .1f,
+                              "Map garden destination");
+                        report << "PASS · four garden shots, F4, 7, U, M, F, return and clicked garden waypoint"
+                               << endl;
+                    }
+                    if (i == 389)
+                        check(view.scene.winter.x > 0 && view.scene.winter.w >= 4 && g.trailSnow.active,
+                              "Missing snow tracks");
+                    if (i == 397)
+                        check(ui.scenery.active && ui.scenery.weather.winter, "Winter F4 switch");
+                    if (i >= 398 && i <= 415) {
+                        check(view.scene.winter.x > 0 && view.scene.winter.w == 0 && !view.scene.weather.y,
+                              "Tour snow isolation");
+                        for (auto &[name, b] : meshes.batches)
+                            if (name != "wishlight" && !name.starts_with("fx"))
+                                check(b.items.size() == b.scenery, format("Unexpected winter object {}", name));
+                    }
+                    if (i == 418)
+                        check(ui.weather.winter && ui.weather.kind == Weather::Rain && view.scene.winter.w > 0,
+                              "Winter weather resume");
+                    if (i == 422) {
+                        check(!ui.weather.winter && !view.scene.winter.x && ui.weather.kind == Weather::Mist &&
+                                  !g.trailSnow.active,
+                              "F5 restore");
+                        report << "PASS · F5 winter mode, walking snow prints, F7 switch, 6 scenes, weather "
+                                  "resume and exit"
+                               << endl;
+                    }
+                    if (i == 432 || i == 434) {
+                        check(view.scene.winter.x > 0 && view.scene.winter.y == (i == 432 ? 1 : 0) &&
+                                  meshes.batches.at("fxRain").items.size() == (i == 432 ? 1u : 0u),
+                              "Heavy and clear winter weather");
+                    }
+                    if (i == 438) {
+                        check(ui.mode == Mode::Game && ui.weather.winter, "Return to game after snowy orchard");
+                        report << "PASS · F4, 7, F5, snowfall in grove, heavy snow, clear sky and return" << endl;
+                    }
+                    if (i == 480)
+                        check(ui.scenery.flight.active && ui.scenery.paused && view.scene.pos().y > 11,
+                              "Free flight movement");
+                    if (i == 489)
+                        check(ui.scenery.flight.active && ui.scenery.weather.winter && view.scene.pos().y > 11,
+                              "Winter mode moved camera");
+                    if (i == 511)
+                        check(!ui.scenery.flight.active && !ui.scenery.paused, "Resume camera rail");
+                    if (i == 512) {
+                        check(!ui.scenery.active && ui.weather.winter && json(g.hero) == sceneryBefore &&
+                                  dist(g.hero.p, positionBefore) < .001f && g.clock == clockBefore,
+                              "Flight affected game state");
+                        report << "PASS · F4, W+E free flight, F5 midair, HUD, resume, hero position, clock and "
+                                  "profile unchanged"
+                               << endl;
+                    }
+                    auto &editor = ui.scenery.director;
+                    if (i == 519)
+                        check(editor.seq.count() == 1, "Add first camera");
+                    if (i == 525)
+                        check(editor.seq.count() == 2, "Add second camera");
+                    if (i == 531)
+                        check(editor.selected == 0 && editor.seq.marks[0].cut && editor.seq.length() == 8,
+                              "Recall, duration and cut");
+                    if (i == 533)
+                        check(editor.seq.count() == 1, "Delete mark");
+                    if (i == 537)
+                        check(editor.preview && editor.show.count() == 2, "Undo and preview");
+                    if (i == 541)
+                        check(editor.preview && editor.hold && editor.playhead >= 1, "Scrub preview");
+                    if (i == 545)
+                        check(editor.preview && editor.show.count() == 10 && editor.seq.count() == 2,
+                              "Demo isolation");
+                    if (i == 547 && editor.testExport) {
+                        check(editor.worker != nullptr, "F11 background job");
+                        report << "Export job " << editor.job << endl;
+                    }
+                    if (i == 550) {
+                        cinema::Sequence persisted;
+                        check(persisted.load(editor.path, g.world) &&
+                                  json(persisted.marks) == json(editor.seq.marks),
+                              "Persist edits");
+                        check(!ui.scenery.active && !editor.preview && !editor.open && ui.weather.winter &&
+                                  json(g.hero) == sceneryBefore && dist(g.hero.p, positionBefore) < .001f &&
+                                  g.clock == clockBefore,
+                              "Director changed game state");
+                        report << "PASS · F4 C K, time, recall, cut, deletion, undo, preview, pause, seek, demo, "
+                                  "save and exit"
+                               << endl;
+                    }
+                    if (i == 555 || i == 587)
+                        check(ui.scenery.active && editor.preview && editor.show.voyage &&
+                                  editor.current.snow == (i == 587),
+                              "Boarding or season");
+                    if (i == 559)
+                        check(editor.hold && editor.playhead >= 1.f, "Flight pause or seek");
+                    if (i == 585)
+                        check(ui.mode == Mode::Game && dist(g.hero.p, aerie::arrival) < .1f,
+                              "Map teleport to port");
+                    if (i == 578 || i == 594) {
+                        check(!ui.scenery.active && g.clock == clockBefore && json(g.hero) == sceneryBefore &&
+                                  ui.weather.winter && editor.seq.count() == 2,
+                              "Flight changed journey or director");
+                        report << "PASS · "
+                               << (i == 578 ? "F4 + 8, pause, seek, 18 flight shots and return"
+                                            : "M, port teleport, winter boarding, six winter shots, return")
+                               << endl;
+                        if (i == 594)
+                            break;
                     }
                 }
                 if (validate && i == 67) {
@@ -1005,7 +1853,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, wchar_t *cmd, int) {
         DestroyWindow(wnd);
         return 0;
     } catch (const exception &e) {
-        ofstream("Saved/error.log") << e.what() << endl;
+        ofstream(filming ? base + ".error.log" : "Saved/error.log") << e.what() << endl;
         if (!test)
             MessageBoxA(nullptr, e.what(), "Starfall", MB_OK | MB_ICONERROR);
         return 1;

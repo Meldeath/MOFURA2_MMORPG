@@ -1,25 +1,42 @@
 #pragma once
 #include "Actors.h"
+#include "Scenery.h"
 enum class Mode { Create, Game, Bag, Map, Help, Pause };
 struct Interface {
     Adventure &g;
     View &view;
+    LandscapeTour scenery;
+    Weather weather;
     Mode mode = Mode::Create;
     bool quit = false, hasSave = false, replace = false, hidden = false, blockClick = false;
     float portraitNoticeUntil = 0;
     bool portraitSaved = false;
+    bool reviewing = false, styleError = false;
+    Profile draft;
     struct Save {
         Profile profile{};
         bool exists = false, valid = false;
     };
     array<Save, 3> slots{};
     int selected = 0;
+    void showRecord(bool open) {
+        if (open && hasSave) {
+            if (!reviewing)
+                draft = g.hero;
+            g.hero = slots[selected].profile;
+            reviewing = true;
+        } else if (reviewing) {
+            g.hero = draft;
+            reviewing = false;
+        }
+        view.rotation = 0;
+        replace = false;
+    }
     void selectSlot(int n) {
         selected = n;
         hasSave = slots[n].valid;
-        replace = false;
-        if (!g.testing)
-            g.file = g.slotFile(n);
+        g.file = g.slotFile(n, g.testing);
+        showRecord(hasSave);
     }
     void readSlots(bool validation = false) {
         int latest = 0;
@@ -53,9 +70,9 @@ struct Interface {
         bold = fonts->AddFontFromFileTTF("C:/Windows/Fonts/malgunbd.ttf", 19);
         serif = fonts->AddFontFromFileTTF("C:/Windows/Fonts/palab.ttf", 30);
         check(kr && bold && serif, "Missing Windows fonts");
+        g.hero = Profile{};
         if (!g.testing)
             readSlots();
-        g.hero = Profile{};
     }
     ImVec2 pt(float x, float y) { return {x * u, y * u}; }
     ImU32 color(unsigned c, int a = 255) { return IM_COL32(c >> 16, (c >> 8) & 255, c & 255, a); }
@@ -196,6 +213,8 @@ struct Interface {
     void enter(bool resume) {
         if (resume && !hasSave)
             return;
+        if (!resume && reviewing)
+            showRecord(false);
         if (!resume && slots[selected].exists && !replace) {
             replace = true;
             return;
@@ -204,6 +223,7 @@ struct Interface {
             g.hero = slots[selected].profile;
         else if (name[0])
             g.hero.name = name;
+        reviewing = replace = false;
         g.health = float(g.maxHP());
         g.resetParty();
         mode = Mode::Game;
@@ -213,7 +233,7 @@ struct Interface {
     }
     void practice(bool start) {
         g.setTrial(start);
-        if (start && name[0])
+        if (start && name[0] && !reviewing)
             g.hero.name = name;
         view.boom = -1;
         view.photo = false;
@@ -235,13 +255,35 @@ struct Interface {
         view.framing = 1.178f;
         view.studioTime = 0;
         portraitNoticeUntil = 0;
+        styleError = false;
         view.mood = 0;
         view.dressing = true;
         view.cleanPortrait = false;
         g.sound.play("menu", .31f);
     }
+    bool saveRecordStyle() {
+        // Never write back a preview's normalised spawn point or any unrelated properties.
+        try {
+            auto record = json::parse(ifstream(g.file));
+            Profile disk = record.get<Profile>();
+            if (record.at("version") != 1 || json(disk) != json(slots[selected].profile))
+                return false;
+            record["style"] = view.preview;
+            if (!g.writeRecord(record))
+                return false;
+            slots[selected].profile.style = view.preview;
+            return true;
+        } catch (const exception &) {
+            return false;
+        }
+    }
     void closeStyle(bool apply) {
         if (apply) {
+            if (reviewing && !saveRecordStyle()) {
+                styleError = true;
+                view.cleanPortrait = false;
+                return;
+            }
             g.hero.style = view.preview;
             if (mode == Mode::Game)
                 g.save();
@@ -312,20 +354,105 @@ struct Interface {
         }
         if (button(cx - 112, h - 114, 148, 54, "기본 외모"))
             s = Appearance{};
-        if (button(cx + 49, h - 114, 217, 54, mode == Mode::Create ? "새 여정에 적용" : "적용하고 저장", false,
-                   true)) {
+        if (button(cx + 49, h - 114, 217, 54,
+                   reviewing              ? "외모만 저장"
+                   : mode == Mode::Create ? "새 여정에 적용"
+                                          : "적용하고 저장",
+                   false, true)) {
             closeStyle(true);
             return;
         }
-        if (view.studioTime < portraitNoticeUntil)
+        if (styleError)
+            text(cx, h - 43, "외모 저장 실패 · 저장 파일을 확인하고 다시 열어 주세요", 17, 0xff9287, .5f, bold);
+        else if (view.studioTime < portraitNoticeUntil)
             text(cx, h - 43,
                  portraitSaved ? "초상화를 Saved 폴더에 저장했습니다" : "저장 실패 · Saved 폴더를 확인하세요", 17,
                  portraitSaved ? gold : 0xff9287, .5f, bold);
         else
             text(cx, h - 43,
-                 mode == Mode::Create ? "저장된 캐릭터는 이어하기 후 F2로 꾸밀 수 있습니다"
-                                      : "표정과 자세는 촬영용이며 저장되지 않습니다",
+                 reviewing ? format("{}번 여정의 외모만 바뀝니다. 진행도는 그대로 유지됩니다", selected + 1)
+                 : mode == Mode::Create ? "새 캐릭터에 사용할 외모입니다"
+                                        : "표정과 자세는 촬영용이며 저장되지 않습니다",
                  16, pale, .5f);
+    }
+    void records(float x, float b, float y) {
+        float cx = w * .5f;
+        auto &a = g.hero;
+        panel(x, y, 348, 442);
+        text(x + 174, y + 23, "저장된 여정", 23, gold, .5f, bold);
+        ornament(x + 174, y + 66, 138);
+        for (int k = 0; k < 3; k++) {
+            auto &slot = slots[k];
+            auto &profile = slot.profile;
+            float row = y + 88 + k * 111;
+            bool active = selected == k;
+            bool over = hot(x + 18, row, 312, 97);
+            hover |= over;
+            gradient(x + 18, row, 312, 97,
+                     active ? 0x365876
+                     : over ? 0x304662
+                            : 0x182942,
+                     active ? 0x172944 : ink);
+            box(x + 18, row, 312, 97, active ? gold : over ? pale : 0x544e4a, active ? 2 : 1);
+            text(x + 33, row + 31, format("{:02}", k + 1), 25, active ? gold : brass, 0, serif);
+            if (slot.valid) {
+                d->PushClipRect(pt(x + 82, row + 8), pt(x + 231, row + 52), true);
+                text(x + 84, row + 16, profile.name, 22, active ? gold : white, 0, bold);
+                d->PopClipRect();
+                text(x + 310, row + 19, format("Lv. {}", 1 + profile.xp / 140), 18, gold, 1, bold);
+                text(x + 85, row + 54, format("{}   ·   {}", races[profile.race], jobs[profile.job]), 16, pale);
+            } else
+                text(x + 84, row + 34, slot.exists ? "불러올 수 없는 기록" : "새 캐릭터 만들기", 18, pale);
+            if (over && clicked) {
+                g.sound.play("menu", .25f);
+                selectSlot(k);
+                return;
+            }
+        }
+        panel(b, y, 348, 442);
+        text(b + 174, y + 23, g.zone(), 23, gold, .5f, bold);
+        ornament(b + 174, y + 66, 138);
+        text(b + 27, y + 86, "메인 의뢰", 17, pale);
+        text(b + 320, y + 86, format("{} / {}", a.quest, quests.size()), 17, gold, 1, bold);
+        for (int k = 0; k < 16; k++)
+            rect(b + 28 + 18.5f * k, y + 120, 15, 5, k < a.quest ? gold : 0x40516a);
+        text(b + 27, y + 145, g.done() ? "바람의 서약 완료" : g.quest().title, 23, white, 0, bold);
+        text(b + 27, y + 184, g.done() ? "왕국 자유 탐험" : g.quest().detail, 17, ice);
+        line(b + 27, y + 228, b + 320, y + 228, brass, 1, 140);
+        auto row = [&](int index, string label, string value) {
+            float yy = y + 245 + index * 36;
+            text(b + 28, yy, label, 17, pale);
+            text(b + 320, yy, value, 17, white, 1, bold);
+        };
+        row(0, "동료", format("{}명", g.alliesCount()));
+        row(1, "탈것", a.quest >= 4 ? mounts[a.mount] : "미획득");
+        row(2, "별맞이 잔치", a.delivery == 3 ? "배달 완료" : format("배달 {} / 3", a.delivery));
+        row(3, "별고래의 노래", a.song == 2 ? "연주 완료" : a.song == 1 ? "선율 습득" : "시작 전");
+        row(4, "달숨 정원",
+            a.mirrors == lunar::finish ? "거점 개방" : format("거울 {} / 3", lunar::count(a.mirrors)));
+        if (ImGui::IsMouseDragging(0) && hot(cx - 278, 140, 556, h - 340))
+            view.rotation += ImGui::GetIO().MouseDelta.x * .012f;
+        rect(cx - 205, h - 199, 410, 48, ink, 222, 4);
+        d->PushClipRect(pt(cx - 194, h - 199), pt(cx + 194, h - 151), true);
+        text(cx, h - 190, format("{}   ·   Lv. {}   {}", a.name, g.level(), jobs[a.job]), 20, pale, .5f, bold);
+        d->PopClipRect();
+        if (button(x + 1, y + 461, 346, 54, "F2     외모 꾸미기")) {
+            editStyle();
+            return;
+        }
+        if (button(x + 1, y + 527, 346, 54, "F3     새 캐릭터 준비")) {
+            showRecord(false);
+            return;
+        }
+        if (button(b + 1, y + 461, 346, 54, "F6     보스 전투 연습")) {
+            practice(true);
+            return;
+        }
+        text(b + 174, y + 540, "연습 결과는 저장되지 않습니다", 16, pale, .5f);
+        if (button(cx - 190, h - 130, 380, 56, format("Enter     {}번 여정 이어하기", selected + 1), false, true))
+            enter(true);
+        else
+            text(cx, h - 52, "1 ~ 3   여정 선택       드래그   회전", 17, pale, .5f);
     }
     void create() {
         auto &a = g.hero;
@@ -335,6 +462,14 @@ struct Interface {
         text(cx, 32, "S T A R F A L L", 48, gold, .5f, serif);
         ornament(cx, 95, 131);
         text(cx, 108, "바 람 의   서 약", 21, pale, .5f, bold);
+        if (reviewing) {
+            records(x, b, y);
+            return;
+        }
+        if (hasSave && !replace && button(b + 1, y - 72, 346, 52, "F3     저장된 여정 보기")) {
+            showRecord(true);
+            return;
+        }
         if (!replace && button(x + 1, y - 72, 346, 52, "F2     외모 꾸미기")) {
             editStyle();
             return;
@@ -403,8 +538,10 @@ struct Interface {
             auto &s = slots[i];
             string label = s.valid ? format("{}   Lv.{}", i + 1, 1 + s.profile.xp / 140)
                                    : format("{}   {}", i + 1, s.exists ? "오류" : "빈칸");
-            if (button(x + 14 + 108 * i, shelf + 17, 103, 40, label, i == selected))
+            if (button(x + 14 + 108 * i, shelf + 17, 103, 40, label, i == selected)) {
                 selectSlot(i);
+                return;
+            }
         }
         auto &slot = slots[selected];
         auto &pending = slot.profile;
@@ -489,7 +626,7 @@ struct Interface {
             if (o.key.starts_with("inn") || o.key.starts_with("tower"))
                 mark(o.pos, 0x89533c, 4.2f, true);
         }
-        if (!g.done() || g.tracking() || g.hero.seeking) {
+        if (!g.done() || g.tracking() || g.hero.seeking || g.hero.gardenGuide) {
             g.guide();
             V prev = g.hero.p;
             for (V p : g.trail) {
@@ -499,9 +636,10 @@ struct Interface {
                     if (sq(a.x - x) + sq(a.y - y) < sq(r - 6)) {
                         line(a.x, a.y, b.x, b.y, 0x46351e, 4.6f, 196);
                         line(a.x, a.y, b.x, b.y,
-                             g.hero.seeking ? 0xdba9ff
-                             : g.tracking() ? 0x74ffce
-                                            : 0xffec8b,
+                             g.hero.gardenGuide ? 0x5dfaff
+                             : g.hero.seeking   ? 0xdba9ff
+                             : g.tracking()     ? 0x74ffce
+                                                : 0xffec8b,
                              2.3f, 255);
                     }
                 }
@@ -526,6 +664,21 @@ struct Interface {
             mark(obj, 0x54ffb9, 6, true);
         }
         if (!g.trial.active) {
+            for (int k = 0; k < 3; k++)
+                mark(lunar::mirrors[k], lunar::aligned(g.hero.mirrors, k) ? 0xffe898 : lunar::colors[k], 3.7f,
+                     true);
+            if (g.hero.gardenGuide) {
+                V obj = lunar::goal(g.hero.mirrors), diff = flat(obj - center);
+                if (diff.length() * s > r - 12)
+                    obj = center + diff.unit() * ((r - 12) / s);
+                mark(obj, 0x5dfaff, 8, true);
+            } else
+                mark(lunar::center, 0x5dfaff, 6, true);
+            mark(aerie::dock, 0xffa25e, 7, true);
+            if (full) {
+                auto port = loc(aerie::dock);
+                text(port.x - 3, port.y + 10, "별바람 비행항", 14, ink, .5f, bold);
+            }
             for (auto hall : {Hall::Inn, Hall::Observatory}) {
                 V p = entrance(hall), delta = flat(p - center);
                 if (g.hero.seeking && hall == g.destination() && delta.length() * s > r - 12)
@@ -707,7 +860,27 @@ struct Interface {
             auto p = project(g.party[j].p + V{0, mounted ? 3.05f : 2.27f, 0});
             text(p.x, p.y, allies[j], 15, ice, .5f, bold);
         }
-        if (!g.done() && !g.dialog) {
+        if (a.gardenGuide && !g.dialog && !g.trial.active) {
+            int k = lunar::next(a.mirrors);
+            V o = k == 3 ? lunar::center : lunar::mirrors[k];
+            float meters = dist(a.p, o);
+            if (meters > 3.21f) {
+                auto p = project(o + V{0, 4.31f, 0});
+                if (p.x < 90 || p.x > w - 355 || p.y < 105 || p.y > h - 192) {
+                    float diff = remainder(heading(o - a.p) - g.yaw, tau);
+                    p = {cx + clamp(diff / 1.45f, -1.f, 1.f) * (cx - 134), h * .27f};
+                }
+                p.x = clamp(p.x, 109.f, w - 340.f);
+                unsigned hue = k == 3 ? 0x8cfaff : lunar::colors[k];
+                rect(p.x - 89, p.y - 39, 178, 31, ink, 183, 4);
+                text(p.x, p.y - 35,
+                     format("{}    {} m", k == 3 ? string("중앙 구체") : string(lunar::names[k]) + "의 거울",
+                            int(meters)),
+                     16, hue, .5f, bold);
+                diamond(p.x, p.y + 4, 9, ink);
+                diamond(p.x, p.y + 4, 6, hue);
+            }
+        } else if (!g.done() && !g.dialog) {
             V o = g.objective();
             float d0 = dist(a.p, o);
             auto p = project(o + V{0, q.kind == Talk ? 3.44f : 2.5f, 0});
@@ -755,6 +928,10 @@ struct Interface {
             text(44, yy + 5, format("G    대형   ·   {}", orders[a.formation]), 16, gold, 0, bold);
         }
         map(w - 134, 137, 100, false);
+        if (!g.room.inside() && !g.dialog && !g.trial.active && dist(a.p, aerie::dock) < 17) {
+            rect(cx - 179, 156, 358, 43, ink, 218, 6);
+            text(cx, 165, "8    별바람 비행선 탑승    ·    36초", 18, gold, .5f, bold);
+        }
         rect(w - 232, 228, 196, 32, ink, 236, 5);
         box(w - 232, 228, 196, 32, brass);
         text(w - 134, 232, g.zone(), 17, gold, .5f, bold);
@@ -801,6 +978,20 @@ struct Interface {
                      16, pale);
             nextLine += a.seeking ? 81 : 46;
         }
+        if (!g.trial.active && g.target < 0) {
+            int k = lunar::next(a.mirrors);
+            rect(x - 15, nextLine, 302, a.gardenGuide ? 72 : 37, ink, 185, 4);
+            text(x, nextLine + 7,
+                 k == 3 ? "U    달숨 정원   ·   거점 개방"
+                        : format("U    달숨 정원   ·   {} / 3", lunar::count(a.mirrors)),
+                 16, 0x8cfaff, 0, bold);
+            if (a.gardenGuide)
+                text(x, nextLine + 37,
+                     format("{}    {} m", k == 3 ? string("중앙 구체") : string(lunar::names[k]) + "의 거울",
+                            int(dist(a.p, k == 3 ? lunar::center : lunar::mirrors[k]))),
+                     16, pale);
+            nextLine += a.gardenGuide ? 81 : 46;
+        }
         if (g.celebrates()) {
             float sy = nextLine;
             rect(x - 15, sy, 302, 37, ink, 178, 4);
@@ -836,6 +1027,10 @@ struct Interface {
                 diamond(px, h - 134, 9, j < g.chain ? g.chain == 3 ? 0x8bffef : gold : 0x566b82);
             }
             bar(cx - 56, h - 117, 112, 3, g.chainTime / 1.18f, gold, brass);
+        }
+        if (weather.winter && !g.trial.active) {
+            rect(27, h - 219, 166, 32, ink, 180, 5);
+            text(37, h - 214, format("F5   겨울    ·    {}", weather.label()), 16, 0xb7edff, 0, bold);
         }
         if (g.toastTime > 0 && g.enemies.back().wind <= 0)
             text(cx, 111, g.toast, 26, gold, .5f, bold, int(255 * sat(g.toastTime * 1.44f)));
@@ -885,7 +1080,8 @@ struct Interface {
                     label = format("동료 지시  ·  {}", orders[a.formation]);
                     detail = format("클릭하면 {} 대형으로 변경", orders[(a.formation + 1) % 3]);
                 }
-                int prompts = int(g.usable()) + int(g.canTrade()) + int(g.nearby() != Hall::Outside);
+                int prompts =
+                    int(g.usable()) + int(g.canTrade()) + int(g.nearby() != Hall::Outside) + int(g.shrine() >= 0);
                 float tipY = yy - (prompts                            ? 196.f + 49.f * (prompts - 1)
                                    : g.counter > 0 || g.chainTime > 0 ? 196.f
                                                                       : 129.f);
@@ -897,6 +1093,15 @@ struct Interface {
             }
         }
         bar(cx - 251, h - 18, 502, 5, (a.xp % 140) / 140.f, 0xf5ce63, 0xb36c24);
+        if (int k = g.shrine(); k >= 0) {
+            string prompt = k == 3 ? (a.mirrors == lunar::finish ? "별빛 다시 보기" : "거울 찾기")
+                                   : format("{}의 거울    {}", lunar::names[k],
+                                            lunar::aligned(a.mirrors, k) ? "연결 확인" : "돌리기");
+            unsigned col = k == 3 ? 0x99ffff : lunar::colors[k];
+            rect(cx - 166, h - 174, 332, 45, ink, 226, 4);
+            box(cx - 166, h - 174, 332, 45, col);
+            text(cx, h - 165, "F     " + prompt, 19, col, .5f, bold);
+        }
         if (g.nearby() != Hall::Outside) {
             float y0 = h - 174 - (int(g.usable()) + int(g.canTrade())) * 49;
             rect(cx - 166, y0, 332, 45, ink, 229, 4);
@@ -958,31 +1163,55 @@ struct Interface {
         if (mode == Mode::Map) {
             panel(cx - 507, cy - 367, 1014, 734);
             map(cx - 161, cy + 12, 304, true);
-            text(cx + 303, cy - 297, "왕국 지도", 31, gold, .5f, bold);
-            ornament(cx + 303, cy - 238, 137);
-            text(cx + 303, cy - 204, "활성화된 거점으로 이동", 17, pale, .5f);
+            text(cx + 303, cy - 323, "왕국 지도", 31, gold, .5f, bold);
+            ornament(cx + 303, cy - 274, 137);
+            text(cx + 303, cy - 258, "활성화된 거점으로 이동", 17, pale, .5f);
             for (int i = 0; i < 4; i++) {
                 int stage = array<int, 4>{0, 5, 8, 15}[i];
                 string title = array<string, 4>{"해오름 마을", "풍차 언덕", "동쪽 초소", "아스텔 왕성"}[i];
-                if (button(cx + 160, cy - 147 + i * 63, 290, 51,
+                if (button(cx + 160, cy - 215 + i * 63, 290, 51,
                            title + (a.quest < stage ? "    ·    잠김" : "")) &&
                     a.quest >= stage) {
                     g.travel(array<V, 4>{land(0, 0), land(-25, 18), land(45, 32), land(-4, 79)}[i]);
                     mode = Mode::Game;
                 }
             }
-            line(cx + 168, cy + 132, cx + 187, cy + 132, a.seeking ? 0xdba9ff : g.tracking() ? 0x54ffb9 : gold, 3);
-            text(cx + 198, cy + 120, "목표까지 가는 길", 17, gold);
-            diamond(cx + 177, cy + 162, 7, 0xffdf45);
-            text(cx + 198, cy + 150, "현재 목표", 17);
-            diamond(cx + 177, cy + 192, 6, ice);
-            text(cx + 198, cy + 180, "파티원", 17);
-            circle(cx + 177, cy + 222, 5, 0xee6655);
-            text(cx + 198, cy + 210, "적", 17);
-            diamond(cx + 177, cy + 249, 6, 0x54ffb9);
-            text(cx + 198, cy + 237, "배달 목적지", 17);
-            diamond(cx + 177, cy + 278, 6, 0xcf9eff);
-            text(cx + 198, cy + 266, "J    여관과 천문대", 17, 0xdec2ff);
+            line(cx + 168, cy + 185, cx + 187, cy + 185,
+                 a.gardenGuide  ? 0x5dfaff
+                 : a.seeking    ? 0xdba9ff
+                 : g.tracking() ? 0x54ffb9
+                                : gold,
+                 3);
+            text(cx + 198, cy + 173, "길 안내", 17, gold);
+            diamond(cx + 177, cy + 220, 7, 0xffdf45);
+            text(cx + 198, cy + 208, "현재 목표", 17);
+            diamond(cx + 177, cy + 255, 6, ice);
+            text(cx + 198, cy + 243, "파티원", 17);
+            circle(cx + 305, cy + 185, 5, 0xee6655);
+            text(cx + 325, cy + 173, "적", 17);
+            diamond(cx + 305, cy + 220, 6, 0x54ffb9);
+            text(cx + 325, cy + 208, "배달 목적지", 17);
+            diamond(cx + 305, cy + 255, 6, 0xcf9eff);
+            text(cx + 325, cy + 243, "여관과 천문대", 17, 0xdec2ff);
+            if (button(cx + 160, cy + 37, 290, 51,
+                       a.quest >= 8 ? "별바람 비행항으로 이동" : "별바람 비행항    ·    잠김") &&
+                a.quest >= 8) {
+                g.travel(aerie::arrival);
+                g.yaw = heading(aerie::dock - aerie::arrival);
+                g.pitch = -.236f;
+                view.boom = -1;
+                mode = Mode::Game;
+            }
+            if (button(cx + 160, cy + 100, 290, 51,
+                       a.mirrors == lunar::finish ? "달숨 정원으로 이동"
+                       : a.gardenGuide            ? "달숨 정원 안내 끄기"
+                                                  : "달숨 정원 길 안내")) {
+                if (a.mirrors == lunar::finish)
+                    g.travel(lunar::arrival);
+                else
+                    g.toggleGarden();
+                mode = Mode::Game;
+            }
         } else {
             panel(cx - 317, cy - 300, 634, 600);
             ornament(cx, cy - 206, 254);
@@ -1033,8 +1262,8 @@ struct Interface {
                     {"G", "동료 대형과 전투 지시 변경"},
                     {"E   /   V   /   F9", "배달 대화   /   길 안내   /   잔치"},
                     {"B   /   M", "가방과 강화   /   지도와 거점 이동"},
-                    {"P   /   F8   /   F10   /   F12", "사진   /   화면 표시   /   시간   /   촬영"},
-                    {"J   /   K", "실내 길 안내 및 입장   /   별고래"},
+                    {"P / F5 / F7 / F8 / F10 / F12", "사진 / 겨울 / 날씨 / 화면 / 시간 / 촬영"},
+                    {"J  /  K  /  U", "실내 안내 및 입장  /  별고래  /  달숨 정원"},
                     {"F2   /   사진 모드의 1 ~ 4", "외모 꾸미기   /   표정과 자세"},
                     {"Esc   /   H", "일시 정지   /   조작 안내"}};
                 for (int i = 0; i < int(size(controls)); i++) {
@@ -1089,19 +1318,172 @@ struct Interface {
                 return;
             }
         }
-        if (button(cx + (mode == Mode::Map ? 191 : -113), cy + (mode == Mode::Map ? 262 : 219), 226, 49,
+        if (button(cx + (mode == Mode::Map ? 191 : -113), cy + (mode == Mode::Map ? 292 : 219), 226, 49,
                    "닫기    Esc"))
             mode = Mode::Game;
     }
+    void drawDirector() {
+        auto &editor = scenery.director;
+        auto &list = editor.preview ? editor.show : editor.seq;
+        if (editor.preview && list.voyage) {
+            float cx = w * .5f, t = editor.playhead;
+            int k = editor.segment;
+            const char *labels[] = {"출항 준비", "이륙", "선수 갑판", "달물 강 상공", "귀항", "별빛 정박장"};
+            d->AddRectFilledMultiColor(pt(0, 0), pt(w, 154), color(ink, 215), color(ink, 215), 0, 0);
+            d->AddRectFilledMultiColor(pt(0, h - 156), pt(w, h), 0, 0, color(ink, 238), color(ink, 238));
+            text(54, 36, "S T A R W I N D     /     0" + to_string(k + 1), 19, gold, 0, serif);
+            text(54, 68, format("별바람 비행선    ·    {}", labels[k]), 30, pale, 0, bold);
+            text(w - 54, 43, "F8   안내 숨기기       F11   MP4 저장       F4   내리기", 18, white, 1, bold);
+            text(w - 54, 78, format("{:04.1f}초   /   36초    ·    고도 {:.1f} m", t, aerie::at(t).p.y), 17, ice,
+                 1, bold);
+            for (int i = 0; i < 6; i++) {
+                float x = cx - 342 + i * 114;
+                rect(x, h - 98, 109, 3, white, 118);
+                float f = clamp(t / 6 - i, 0.f, 1.f);
+                if (f > 0)
+                    rect(x, h - 98, 109 * f, 3, gold);
+            }
+            text(cx, h - 68,
+                 editor.notice > 0 ? editor.label
+                 : editor.worker   ? "영상 저장 중    ·    Saved/Films"
+                                   : format("Space    {}       좌우 방향키    1초 이동       8    다시 탑승       "
+                                            "Enter    편집으로",
+                                            editor.hold ? "재생" : "일시 정지"),
+                 18, pale, .5f, bold);
+            return;
+        }
+        int n = list.count();
+        int active = editor.preview ? editor.segment : editor.selected;
+        float cx = w * .5f;
+        auto q = editor.current;
+        d->AddRectFilledMultiColor(pt(0, 0), pt(w, 157), color(ink, 228), color(ink, 228), 0, 0);
+        d->AddRectFilledMultiColor(pt(0, h - 245), pt(w, h), 0, 0, color(ink, 240), color(ink, 240));
+        text(54, 37, "S T A R F A L L     /     D I R E C T O R", 19, gold, 0, serif);
+        text(54, 71, editor.preview ? (editor.hold ? "일시 정지" : "동선 재생") : "풍경 촬영", 32, pale, 0, bold);
+        text(w - 54, 38, "F8   화면 표시      F11   MP4 저장      F12   사진      C   촬영 닫기", 18, white, 1,
+             bold);
+        if (editor.preview) {
+            text(w - 54, 73, "Space   재생과 정지      좌우 방향키   1초 이동      Enter   편집으로", 17, gold, 1,
+                 bold);
+        } else {
+            text(w - 54, 73,
+                 "WASD   이동      E / Q   높이      휠   화각      F5   계절      F7   날씨      F10   시간대",
+                 17, gold, 1, bold);
+        }
+        rect(cx - 595, h - 186, 1190, 156, ink, 223, 9);
+        box(cx - 594, h - 185, 1188, 154, brass, 1, 143);
+        float left = cx - 562, right = cx + 562;
+        text(left, h - 170, format("구도   {:02} / {:02}     ·     총 {}초", active + 1, n, list.length()), 18,
+             gold, 0, bold);
+        string detail = q.snow ? "겨울" : "기본";
+        if (n) {
+            const auto &v = list.marks[active];
+            detail = format("{}초    ·    {}", v.duration,
+                            active == n - 1     ? "마지막 구도"
+                            : v.cut             ? "장면 전환"
+                            : list.hard[active] ? "자동 전환"
+                                                : "부드러운 이동");
+        }
+        text(cx, h - 170, editor.preview ? format("{:05.2f}초", editor.playhead) : detail, 18, white, .5f, bold);
+        text(right, h - 170,
+             format("{}    /    {:.0f}°    /    높이 {:.1f} m", q.snow ? "겨울" : "기본", q.lens, q.p.y), 17, ice,
+             1, bold);
+        float cell = (right - left) / cinema::capacity;
+        for (int k = 0; k < cinema::capacity; k++) {
+            float x = left + k * cell;
+            unsigned col = k == active ? gold : k < n ? (list.marks[k].snow ? ice : 0x87d3b4) : 0x46596c;
+            rect(x, h - 130, cell - 5, 28, col, k == active ? 238 : k < n ? 138 : 81, 3);
+            if (k < n) {
+                text(x + (cell - 5) * .5f, h - 128, format("{:02}", k + 1), 16, k == active ? ink : white, .5f,
+                     bold);
+                if (k < n - 1 && list.hard[k])
+                    line(x + cell - 3, h - 133, x + cell - 3, h - 100, gold, 2);
+            }
+        }
+        if (editor.preview) {
+            float r = editor.playhead / list.length();
+            line(left, h - 74, right, h - 74, 0x46596c, 3);
+            line(left, h - 74, left + 1124 * r, h - 74, gold, 3);
+            diamond(left + 1124 * r, h - 74, 7, gold);
+        } else {
+            text(cx, h - 91,
+                 "K   추가      Shift+K   교체      PgUp / PgDn   구도 선택      ↑ / ↓   초 조절      X   장면 "
+                 "전환      Backspace   삭제      Z   되돌리기",
+                 16, pale, .5f, bold);
+            text(cx, h - 61,
+                 "Enter   내 동선 재생       L   예시 보기       1 ~ 7   장소       8   비행선       R   구도 "
+                 "초기화",
+                 16, gold, .5f, bold);
+        }
+        if (editor.notice > 0 || editor.worker) {
+            rect(cx - 320, h - 254, 640, 46, ink, 221, 5);
+            text(cx, h - 244,
+                 editor.notice > 0 ? editor.label : "영상 저장 중    ·    촬영 화면을 닫아도 계속됩니다", 18, ice,
+                 .5f, bold);
+        }
+    }
+    void drawScenery() {
+        auto &s = scenery;
+        if (s.hidden || ImGui::IsKeyPressed(ImGuiKey_F12, false))
+            return;
+        if (s.director.open) {
+            drawDirector();
+            return;
+        }
+        float cx = w * .5f;
+        d->AddRectFilledMultiColor(pt(0, 0), pt(w, 177), color(ink, 184), color(ink, 184), 0, 0);
+        d->AddRectFilledMultiColor(pt(0, h - 178), pt(w, h), 0, 0, color(ink, 218), color(ink, 218));
+        text(57, 44, format("S T A R F A L L      /      0{}    —    0{}", s.index + 1, s.count()), 21, gold, 0,
+             serif);
+        text(57, 84, s.flight.active ? "자유 비행" : s.current().place, 34, pale, 0, bold);
+        text(w - 57, 52,
+             "8   별바람 비행선      C   풍경 촬영      F8   화면 표시      F12   사진      Esc   나가기", 18,
+             pale, 1, bold);
+        text(w - 57, 86,
+             format("F5   {}     /     {}     /     F7   날씨   ·   {}", s.weather.winter ? "겨울 종료" : "첫눈",
+                    s.grove            ? "7   기본 코스로"
+                    : s.weather.winter ? "7   달숨 정원"
+                    : s.stormRoute     ? "7   달숨 정원     Tab   소나기 여정"
+                                       : "7   달숨 정원     Tab   기본 여정",
+                    s.weather.label()),
+             18, gold, 1, bold);
+        if (s.flight.active) {
+            text(cx, h - 109,
+                 "W A S D   이동      Q   하강      E   상승      Shift   빠르게      드래그   시점      휠   "
+                 "확대와 축소",
+                 18, pale, .5f, bold);
+            text(cx, h - 68, "F10   시간대      R   처음 구도      Space   자동 이동 재개", 18, gold, .5f, bold);
+            return;
+        }
+        for (int k = 0; k < s.count(); k++) {
+            float x = cx - 42.5f * s.count() + 3 + 85 * k;
+            rect(x, h - 100, 76, 3, 0xc5daeb, 118);
+            if (k == s.index) {
+                rect(x, h - 100, 76 * sat(s.phase / s.seconds), 3, gold);
+                diamond(x + 76 * sat(s.phase / s.seconds), h - 98, 6, gold);
+            }
+        }
+        text(cx, h - 68,
+             format("1 ~ {}   장소      WASD   자유 비행      Space   {}      드래그   시점      휠   확대와 축소 "
+                    "     F10   시간대",
+                    s.count(), s.paused ? "자동 이동" : "시점 고정"),
+             18, pale, .5f, bold);
+    }
     void draw() {
         begin();
+        if (scenery.active) {
+            drawScenery();
+            return;
+        }
         if (view.dressing) {
             dresser();
             return;
         }
-        if (mode == Mode::Create)
+        if (mode == Mode::Create) {
             create();
-        else if (!view.photo) {
+            if (!replace && button(68, 68, 212, 48, "F4     풍경 감상"))
+                scenery.begin();
+        } else if (!view.photo) {
             if (mode == Mode::Game) {
                 if (!hidden || g.dialog)
                     hud();

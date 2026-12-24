@@ -59,12 +59,16 @@ struct Renderer {
     D3D12SwapChainPresenter presenter{r};
     ComPtr<ID3D12RootSignature> signature;
     using Pipeline = ComPtr<ID3D12PipelineState>;
-    Pipeline opaque, fx, sky, finish, shadow;
+    Pipeline opaque, fx, sky, finish, shadow, rainShadow, reflectedScene, reflectedSky;
+    Surface reflection, reflectionDepth, shelter;
+    unsigned shelterFrames = 0;
+    unsigned reflectedFrames = 0;
     Surface depth, hdr, output, sunMap, portraitDepth, portraitColor;
     bool allowSupersampling = true;
     Buffer geo;
     Frame frames[3];
     unsigned w = 0, h = 0, index = 0;
+    vector<BYTE> filmFrame;
     bool gui = false, photoSaved = false;
     static constexpr unsigned maxInstances = 100000;
     ~Renderer() {
@@ -148,7 +152,8 @@ struct Renderer {
             if (p)
                 d.RTVFormats[0] = post ? col : DXGI_FORMAT_R16G16B16A16_FLOAT;
             auto &b = d.BlendState.RenderTarget[0];
-            b.RenderTargetWriteMask = 15;
+            // Preserve the road reflection mask in HDR alpha beneath additive effects.
+            b.RenderTargetWriteMask = blend ? 7 : 15;
             b.BlendEnable = blend;
             b.SrcBlend = D3D12_BLEND_SRC_ALPHA;
             b.DestBlend = D3D12_BLEND_ONE;
@@ -161,7 +166,10 @@ struct Renderer {
         create(opaque, "sceneVS", "world", true);
         create(fx, "sceneVS", "effect", true, true);
         create(shadow, "shadowVS", nullptr, true);
+        create(rainShadow, "rainVS", nullptr, true);
         create(sky, "screen", "atmosphere", false);
+        create(reflectedScene, "mirrorVS", "mirrorPS", true);
+        create(reflectedSky, "screen", "mirrorAtmosphere", false);
         create(finish, "screen", "finish", false, false, true);
     }
     void resize(unsigned width, unsigned height) {
@@ -172,6 +180,8 @@ struct Renderer {
         h = height;
         depth.release(r);
         hdr.release(r);
+        reflection.release(r);
+        reflectionDepth.release(r);
         portraitDepth.release(r);
         portraitColor.release(r);
         allowSupersampling = w * h <= 2304000 && max(w, h) <= 8192;
@@ -179,6 +189,8 @@ struct Renderer {
         check(presenter.Resize(w, h), "Swapchain resize");
         depth.init(r, w, h, true);
         hdr.init(r, w, h, false);
+        reflection.init(r, (w + 1) / 2, (h + 1) / 2, false);
+        reflectionDepth.init(r, (w + 1) / 2, (h + 1) / 2, true);
         output.init(r, w, h, false, true);
     }
     void init(HWND window, unsigned width, unsigned height, Meshes &meshes) {
@@ -194,14 +206,15 @@ struct Renderer {
             wofstream("Saved/Adapter.log") << desc.Description;
         resize(width, height);
         sunMap.init(r, 3072, 3072, true);
+        shelter.init(r, 1024, 1024, true);
         pipelines();
         for (auto &f : frames) {
             f.cmd = r.CreateGraphicsCommandList();
             check(bool(f.cmd), "Command list");
             f.instances.init(r, maxInstances * sizeof(Instance));
-            f.cb.init(r, 512);
+            f.cb.init(r, 1024);
         }
-        static_assert(sizeof(Scene) <= 512);
+        static_assert(sizeof(Scene) <= 1024);
         // Upload all static Blender geometry and terrain once.
         size_t n = meshes.data.size() * sizeof(Vertex);
         Buffer upload;
@@ -240,8 +253,10 @@ struct Renderer {
     void render(const Scene &scene, Meshes &meshes, string capture = "") {
         // Use four scene samples per output pixel for close-ups. The bilinear HDR lookup
         // in the finish pass resolves the 2x2 footprint. Keep text and the HUD at native size.
-        bool closeup = scene.frame.z >= 2;
-        if (closeup && allowSupersampling && !portraitColor.tex) {
+        bool highQuality = capture == "film" || scene.frame.z >= 2 || capture.ends_with("SceneryReel.ppm") ||
+                           capture.ends_with("WinterReel.ppm") || capture.ends_with("GardenReel.ppm") ||
+                           capture.ends_with("WeatherReel.ppm") || capture.starts_with("Saved/Landscape-");
+        if (highQuality && allowSupersampling && !portraitColor.tex) {
             try {
                 portraitDepth.init(r, w * 2, h * 2, true);
                 portraitColor.init(r, w * 2, h * 2, false);
@@ -251,7 +266,7 @@ struct Renderer {
                 allowSupersampling = false;
             }
         }
-        bool supersample = closeup && allowSupersampling;
+        bool supersample = highQuality && allowSupersampling;
         auto &zBuffer = supersample ? portraitDepth : depth;
         auto &colorBuffer = supersample ? portraitColor : hdr;
         auto &f = frames[index++ % 3];
@@ -267,6 +282,10 @@ struct Renderer {
             check(n + b.items.size() <= maxInstances, "Too many instances");
             b.offset = n;
             memcpy(stream + n, b.items.data(), b.items.size() * sizeof(Instance));
+            // Reserve a negative alpha on opaque scenery for snow coverage.
+            if (scene.winter.x > 0 && !key.starts_with("fx"))
+                for (unsigned i = 0; i < b.scenery; i++)
+                    stream[n + i].m._44 = -1.f;
             n += UINT(b.items.size());
         }
         f.instances.unmap();
@@ -302,6 +321,47 @@ struct Renderer {
         draw(shadow);
         cmd.TransitionTexture(*sunMap.tex, State::DepthWrite, State::ShaderResource);
         cl->SetGraphicsRootDescriptorTable(1, {sunMap.srv.GpuHandle});
+        // Reuse t2 during the geometry pass. An oblique orthographic
+        // depth map follows the rain direction over a 64m square.
+        bool wet = scene.weather.y > 0 || scene.weather.z > 0 || scene.winter.x > 0;
+        if (wet) {
+            ++shelterFrames;
+            viewport(1024, 1024);
+            d = shelter.cpu();
+            cl->OMSetRenderTargets(0, nullptr, false, &d);
+            cmd.ClearDepthStencil(shelter.target, 1);
+            cl->SetPipelineState(rainShadow.Get());
+            for (auto &[key, b] : meshes.batches) {
+                if (!b.scenery || key.starts_with("fx") || key.starts_with("grass") || key.starts_with("flower") ||
+                    key == "wheat" || key == "river" || key == "falls" || key == "mountains")
+                    continue;
+                cl->DrawInstanced(b.count, b.scenery, b.start, b.offset);
+            }
+            cmd.TransitionTexture(*shelter.tex, State::DepthWrite, State::ShaderResource);
+        }
+        cl->SetGraphicsRootDescriptorTable(3, {wet ? shelter.srv.GpuHandle : sunMap.srv.GpuHandle});
+        // The water plane is at world Y = 0. Only draw the outdoor instances that
+        // existed at the end of the landscape pass, before dynamic actors and FX.
+        if (!meshes.batches.at("river").items.empty()) {
+            ++reflectedFrames;
+            viewport((w + 1) / 2, (h + 1) / 2);
+            auto waterView = reflection.cpu();
+            d = reflectionDepth.cpu();
+            cl->OMSetRenderTargets(1, &waterView, false, &d);
+            cmd.ClearDepthStencil(reflectionDepth.target, 1);
+            cl->SetPipelineState(reflectedSky.Get());
+            cl->DrawInstanced(3, 1, 0, 0);
+            cl->SetPipelineState(reflectedScene.Get());
+            for (auto &[key, b] : meshes.batches) {
+                if (!b.scenery || key == "river" || key.starts_with("fx") || key.starts_with("grass") ||
+                    key == "wheat")
+                    continue;
+                cl->DrawInstanced(b.count, b.scenery, b.start, b.offset);
+            }
+        }
+        cmd.TransitionTexture(*reflection.tex, State::RenderTarget, State::ShaderResource);
+        // t1 is the reflected HDR scene during shading and the main HDR scene during post.
+        cl->SetGraphicsRootDescriptorTable(2, {reflection.srv.GpuHandle});
         viewport(supersample ? w * 2 : w, supersample ? h * 2 : h);
         d = zBuffer.cpu();
         auto target = colorBuffer.cpu();
@@ -311,6 +371,9 @@ struct Renderer {
         cl->DrawInstanced(3, 1, 0, 0);
         draw(opaque);
         draw(fx);
+        if (wet)
+            cmd.TransitionTexture(*shelter.tex, State::ShaderResource, State::DepthWrite);
+        cmd.TransitionTexture(*reflection.tex, State::ShaderResource, State::RenderTarget);
         cmd.TransitionTexture(*sunMap.tex, State::ShaderResource, State::DepthWrite);
         cmd.TransitionTexture(*zBuffer.tex, State::DepthWrite, State::ShaderResource);
         cmd.TransitionTexture(*colorBuffer.tex, State::RenderTarget, State::ShaderResource);
@@ -340,7 +403,11 @@ struct Renderer {
         check(cmd.Close() && r.ExecuteGraphicsCommandList(cmd, !capture.empty()), "GPU submission");
         if (!capture.empty()) {
             auto *bytes = (unsigned char *)read.map();
-            if (capture.ends_with(".png")) {
+            if (capture == "film") {
+                filmFrame.resize(w * h * 4);
+                for (unsigned y = 0; y < h; y++)
+                    memcpy(filmFrame.data() + y * w * 4, bytes + y * stride, w * 4);
+            } else if (capture.ends_with(".png")) {
                 photoSaved = photograph(capture, w, h, stride, bytes);
             } else {
                 ofstream file(capture, ios::binary | (capture.ends_with("Reel.ppm") ? ios::app : ios::trunc));

@@ -711,6 +711,16 @@ save('wishlight')
 # Build both playable interiors with the same geometry and material utilities.
 interiors=root/'Tools'/'Interiors.py'
 exec(compile(interiors.read_text(encoding='utf8'),str(interiors),'exec'),globals())
+landscape=root/'Tools'/'Landscape.py'
+exec(compile(landscape.read_text(encoding='utf8'),str(landscape),'exec'),globals())
+streets=root/'Tools'/'Streets.py'
+exec(compile(streets.read_text(encoding='utf8'),str(streets),'exec'),globals().copy())
+garden=root/'Tools'/'MoonGarden.py'
+exec(compile(garden.read_text(encoding='utf8'),str(garden),'exec'),globals().copy())
+solstice=root/'Tools'/'Solstice.py'
+exec(compile(solstice.read_text(encoding='utf8'),str(solstice),'exec'),globals().copy())
+harbor=root/'Tools'/'Harbor.py'
+exec(compile(harbor.read_text(encoding='utf8'),str(harbor),'exec'),globals().copy())
 for screen in bpy.data.screens:
     for area in screen.areas:
         if area.type=='VIEW_3D':
