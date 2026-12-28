@@ -126,10 +126,14 @@ struct Batch {
     unsigned scenery = 0;
 };
 struct Meshes {
+    vector<Vertex> land;
+    unsigned landVersion = 0;
+    int landX = 0, landZ = 0;
     vector<Vertex> data;
     map<string, Batch, less<>> batches;
-    void load() {
-        ifstream in("Content/Lumen.mesh", ios::binary);
+    void readPack(const char *path) {
+        ifstream in(path, ios::binary);
+        check(bool(in), string("Missing mesh pack ") + path);
         char key[32];
         uint32_t n;
         while (in.read(key, 32) && in.read((char *)&n, 4)) {
@@ -139,7 +143,45 @@ struct Meshes {
             data.resize(k + n);
             check(bool(in.read((char *)&data[k], sizeof(Vertex) * n)), "Truncated mesh");
         }
+    }
+    void load() {
+        readPack("Content/Lumen.mesh");
         check(batches.size() >= 61, "Missing or outdated Content/Lumen.mesh");
+        readPack("Content/Moonbay.mesh");
+        for (auto k : {"bayCoffer", "bayWreck", "bayCoral", "bayLamp"})
+            check(batches.contains(k), "Missing salvage mesh");
+        readPack("Content/Convoy.mesh");
+        for (auto k : {"duskBarge","duskRam","duskGun","duskCrown","duskMine","duskMaple","duskLight"})
+            check(batches.contains(k),"Missing convoy mesh");
+        readPack("Content/Angling.mesh");
+        for (auto k : {"fin0", "fin1", "fin2", "fin3", "fin4", "fin5", "fin6", "fin7", "fin8",
+                       "angFloat", "angPier", "angPrism", "angLotus"})
+            check(batches.contains(k), "Missing fishing mesh");
+        readPack("Content/Harbor.mesh");
+        for (auto k : {"portBase", "portFloor0", "portFloor1", "portFloor2", "portFloor3",
+                       "portLens", "portCrown", "portFlag", "portMarket"})
+            check(batches.contains(k), "Missing harbor mesh");
+        readPack("Content/Sanctum.mesh");
+        for (auto k : {"sanFloor", "sanArc", "sanPrism", "sanSun", "sanBase"})
+            check(batches.contains(k), "Missing sanctum mesh");
+        readPack("Content/Flotilla.mesh");
+        for (auto k : {"tideCutter", "tideTender", "tideRaider", "tideFlagship", "tideBuoy"})
+            check(batches.contains(k), "Missing escort mesh");
+        readPack("Content/Vanguard.mesh");
+        for (auto k : {"fortWall0","fortWall1","fortWall2","fortFlue","fortDeck0","fortDeck1","fortDeck2","fortPier","fortGun","fortWheel","fortDam","fortForge","fortMine"})
+            check(batches.contains(k), "Missing Vanguard mesh");
+        readPack("Content/Ember.mesh");
+        for (auto k : {"emberFloor","emberOrbit","emberStar","emberPillar","emberSeal"})
+            check(batches.contains(k), "Missing Ember mesh");
+        readPack("Content/Redmoon.mesh");
+        for (auto k : {"moonHall","moonPalace","moonWatch","moonBasalt","moonMesa","moonPalm","moonCactus","moonCoral","moonGate","moonCrown"})
+            check(batches.contains(k), "Missing Redmoon mesh");
+        readPack("Content/Highlands.mesh");
+        for (auto k : {"windTree","windFir","windSpire","windArc","windCliff","windWheel","windStone","windTower","windRuin","windCache"})
+            check(batches.contains(k), "Missing highlands mesh");
+        readPack("Content/Belfry.mesh");
+        for (auto k : {"bellFloor", "bellBay", "bellIce", "bellStand", "bellGear", "bellGem", "bellCage"})
+            check(batches.contains(k), "Missing belfry mesh");
     }
     void add(string key, vector<Vertex> &v) {
         batches[key] = {unsigned(data.size()), unsigned(v.size())};
@@ -159,21 +201,22 @@ struct Meshes {
         }
     }
 };
+struct PhotoFrame { unsigned x=0,y=0,w=0,h=0; };
 struct Scene {
     Mofura::Renderer::Matrix4 vp, lv;
     XMFLOAT4 eye, sun, right, up, fwd, frame, lights[8]{}, feet{}, weather{}, cloud{}, winter{};
     static constexpr int trackCount=24;
-    XMFLOAT4 tracks[trackCount]{};
+    XMFLOAT4 tracks[trackCount]{}, vault{}, orrery{}, dawn{}, palace{}, transit{}, optics{};
     V pos() const { return {eye.x, eye.y, eye.z}; }
     V forward() const { return {fwd.x, fwd.y, fwd.z}; }
-    void camera(V p, V target, V focus, float t, float day, float angle, float fov, float w, float h) {
+    void camera(V p, V target, V focus, float t, float day, float angle, float fov, float w, float h, float distance = 520) {
         using namespace Mofura::Renderer;
         CameraView cam;
         cam.Position = p;
         cam.Target = target;
         cam.VerticalFovDegrees = fov;
         cam.NearPlane = .09f;
-        cam.FarPlane = 520;
+        cam.FarPlane = distance;
         vp = cam.BuildViewProjectionMatrix(w / h);
         V d = (target - p).unit(), r = cross({0, 1, 0}, d).unit(), u = cross(d, r);
         float k = tan(fov * pi / 360);
@@ -187,6 +230,12 @@ struct Scene {
         weather = {};
         cloud = {};
         winter={};
+        vault={};
+        orrery={};
+        dawn={};
+        palace={};
+        transit={};
+        optics={};
         V a = V{-.74f * cos(angle), .84f, -.48f + .45f * sin(angle)}.unit();
         sun = {a.x, a.y, a.z, day};
         cam.Position = focus + a * 105;

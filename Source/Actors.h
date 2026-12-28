@@ -21,7 +21,7 @@ struct View {
             previousFocus = {1000, 0, 0};
             return;
         }
-        float pitch = g.pitch;
+        float pitch = g.raid.lobby ? .238f : g.pitch;
         V focus = a.p + V{0, (g.riding ? 2.16f : 1.26f), 0};
         V r = dir(g.yaw + pi / 2), f = dir(g.yaw);
         float elapsed = clamp(g.clock - cameraTime, 0.f, .125f);
@@ -31,6 +31,8 @@ struct View {
             float alignment = dot(f, flat(g.enemies[g.target].p - a.p).unit());
             lift *= smooth((alignment - .38f) / .51f) * smooth((g.zoom - 2.7f) / 2.9f);
         }
+        if (g.raid.active)
+            lift = g.raid.lobby ? 1.83f : 1.51f;
         bossLift = lerp(bossLift, lift, cut ? 1.f : 1 - exp(-elapsed * 8));
         focus.y += bossLift;
         // As the camera tilts up, slide its pivot upward to preserve ground clearance.
@@ -39,7 +41,8 @@ struct View {
         previousFocus = focus;
         cameraTime = g.clock;
         V eye = focus - f * (g.zoom * cos(pitch)) + V{0, g.zoom * sin(pitch), 0};
-        float fov = photo ? photoFov : g.glide ? 63.f : 54.f + lookUp * 13;
+        float fov = g.raid.active ? (g.raid.lobby ? 49.f : 61.f)
+                     : photo ? photoFov : g.glide ? 63.f : 54.f + lookUp * 13;
         if (creation) {
             boom = -1;
             focus = land(0, 0) + V{0, 1.293f, 0};
@@ -105,6 +108,12 @@ struct View {
         float s = creation ? 0 : g.solar + remainder(pi - g.solar, tau) * g.festival.blend();
         scene.camera(eye, focus, focus + f * 11, time(), smooth(.55f + .81f * cos(s)), s, fov, w, h);
         int l = 0;
+        if (g.raid.active) {
+            for (int i = 0; i < 4; ++i) {
+                V p = eclipse::Run::center + dir(i * pi * .5f + .63f) * 8.75f;
+                scene.lights[l++] = {p.x, p.y + 2.7f, p.z, 2.54f};
+            }
+        }
         for (auto p : g.world.lamps)
             if (dist(p, eye) < 16 && l < 7)
                 scene.lights[l++] = {p.x, p.y, p.z, 2.7f - scene.sun.w * 2.45f};
@@ -169,7 +178,7 @@ struct View {
                     float a = sin(phase) * moving * .62f;
                     V hip{side * .229f, seat - .026f, z};
                     V foot = point(hip + V{0, 0, -sin(a) * .92f}, mount);
-                    float delta = clamp(floorY(foot.x, foot.z) - p.y, -.26f, .28f);
+                    float delta = clamp(actorFloor(foot.x, foot.z) - p.y, -.26f, .28f);
                     float lift = max(0.f, cos(phase)) * moving * .31f;
                     float h = clamp(seat - .11f - delta - lift, .49f, 1.32f);
                     float bend = acos(clamp(sqrt(h * h + sq(sin(a) * .86f)) / 1.15f, 0.f, 1.f)) * (z > 0 ? -1 : 1);
@@ -273,7 +282,7 @@ struct View {
                 V foot = point({s * (.131f * width + .06f), 0, forward}, root);
                 float terrain = g.room.inside() || dressing
                                     ? 0
-                                    : clamp((floorY(foot.x, foot.z) - floorY(p.x, p.z)) / scale, -.12f, .17f);
+                                    : clamp((actorFloor(foot.x, foot.z) - actorFloor(p.x, p.z)) / scale, -.12f, .17f);
                 float height = hips - .092f - terrain - .225f * lift;
                 float reach = clamp(sqrt(sq(height) + sq(forward)), .28f, upper + lower - .001f);
                 knee = acos(clamp((sq(reach) - sq(upper) - sq(lower)) / (2 * upper * lower), -1.f, 1.f));
@@ -409,8 +418,8 @@ struct View {
                 for (int j = 0; j < 36; j++) {
                     V a = center + dir(e.yaw + j * tau / 36) * e.blast();
                     V b = center + dir(e.yaw + (j + 1) * tau / 36) * e.blast();
-                    a.y = floorY(a.x, a.z) + .13f;
-                    b.y = floorY(b.x, b.z) + .13f;
+                    a.y = actorFloor(a.x, a.z) + .13f;
+                    b.y = actorFloor(b.x, b.z) + .13f;
                     line(a, b, .035f, hue, j < 6 || j >= 30 ? .74f : .37f);
                 }
                 m.draw("fxmist", S(.55f) * T(point({0, .82f, .84f}, body)), hue, .53f);
@@ -426,7 +435,8 @@ struct View {
             return;
         }
         base = S(1.12f) * base;
-        float anticipation = e.wind > 0 ? 1 - e.wind / 1.26f : 0;
+        float anticipation = g.raid.active && g.raid.wind > 0 ? 1 - g.raid.wind / g.raid.total :
+                             e.wind > 0 ? 1 - e.wind / 1.26f : 0;
         float raise = smooth(anticipation * 2.8f) * (1 - smooth((anticipation - .81f) * 5.26f));
         float torso = .012f * sin(3 * t) - .23f * raise + .41f * impact - .28f * stagger;
         Mat spine = T({0, -1.69f, 0}) * X(torso) * Y(step * .095f) *
@@ -598,6 +608,9 @@ struct View {
             }
         }
     }
+#include "SanctumWorld.inl"
+#include "BelfryWorld.inl"
+#include "HighlandWorld.inl"
     void submit(bool creation) {
         creation |= dressing;
         auto &a = g.hero;
@@ -607,7 +620,14 @@ struct View {
             interior();
             return;
         }
-        g.world.submit(m, scene, t);
+        if (g.raid.active) {
+            m.draw("mountains", S(1));
+            if (g.raid.frost.on)
+                belfryWorld();
+            else
+                sanctumWorld();
+        } else
+            g.world.submit(m, scene, t);
         if (!creation && !g.trial.active) {
             m.draw("block", S({4.52f, 5.6f, 1.1f}) * T(land(-4, 110.11f) + V{0, 2.72f, 0}));
             m.draw("door1", S(1.32f) * T(land(-4, 109.53f)));
@@ -715,11 +735,12 @@ struct View {
             for (auto &e : g.enemies) {
                 if (!g.visible(e) || e.hp <= 0 || dist(e.p, a.p) > 65)
                     continue;
-                creature(e);
+                if (e.type != 3 && !g.raid.frost.on)
+                    creature(e);
                 if (e.hit > 0)
                     m.draw("fxmist", S(1.63f) * T(e.p + V{0, 1, 0}), rgb(0xff8141), e.hit);
             }
-            if (dist(a.p, {72, 0, 69}) < 38) {
+            if (!g.raid.active && dist(a.p, {72, 0, 69}) < 38) {
                 for (int k = 0; k < 3; k++)
                     m.draw("fxring", S(10.5f - .33f * k) * T({72, 8.492f, 69}), rgb(0xffb65d),
                            .18f + .08f * sin(t));
@@ -731,7 +752,20 @@ struct View {
                 trace(g.support[k], g.party[k].p);
             for (auto &e : g.effects) {
                 float f = e.elapsed / e.duration;
-                if (e.type == 11) {
+                if (e.type == 12) {
+                    float energy = sq(1 - f);
+                    V last = e.p;
+                    for (int k = 1; k <= 14; ++k) {
+                        float a = k / 14.f;
+                        float seed = k * 13.37f + floor(10 * f) * 2.12f;
+                        V p = mix(e.p, e.q, a) + V{sin(seed), cos(seed * 1.9f), sin(seed * 3.8f)} *
+                                                     (.32f * sin(pi * a));
+                        line(last, p, .108f, e.color, .43f * energy);
+                        line(last, p, .034f, rgb(0xffffff), .98f * energy);
+                        last = p;
+                    }
+                    m.draw("fxmist", S(1.36f) * T(e.q), e.color, energy);
+                } else if (e.type == 11) {
                     for (int j = 0; j < 3; j++) {
                         V p = e.p + V{0, .21f + j * .55f + f * .61f, 0};
                         m.draw("fxring", S(.41f + 1.06f * sqrt(f)) * T(p), e.color, 1 - f);

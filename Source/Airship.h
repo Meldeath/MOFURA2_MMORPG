@@ -63,8 +63,8 @@ template <class World> void place(World &w) {
         w.lamps.push_back(p + V{0, 2.26f, 0});
     }
 }
-inline void draw(Meshes &m, const Scene &scene, float t) {
-    Flight f = at(t);
+inline void draw(Meshes &m, const Scene &scene, float t, const Flight *control = nullptr, float rotor = 0) {
+    Flight f = control ? *control : at(t);
     auto model = f.matrix();
     if (dot(f.p - scene.pos(), scene.forward()) < -19 || dist(f.p, scene.pos()) > 167)
         return;
@@ -72,7 +72,7 @@ inline void draw(Meshes &m, const Scene &scene, float t) {
     m.draw("aeroCabin", model);
     // The cosine modulation slows the blades as the mooring approaches.
     float phase = std::remainder(t, 36.f) * tau / 36;
-    float spin = phase * 87 - 48 * sin(phase);
+    float spin = control ? rotor : phase * 87 - 48 * sin(phase);
     for (float side : {-1, 1}) {
         m.draw("aeroProp", Z(spin * side) * T({side * 3.36f, .62f, -4.46f}) * model);
         V lens = point({side * 3.36f, .62f, -2.24f}, model);

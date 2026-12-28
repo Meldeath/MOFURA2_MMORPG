@@ -5,3 +5,16 @@ target_compile_definitions(Starfall PRIVATE UNICODE _UNICODE NOMINMAX WIN32_LEAN
 target_link_libraries(Starfall PRIVATE MofuraRuntime MofuraRenderer MofuraImGui d3dcompiler windowscodecs)
 set_target_properties(Starfall PROPERTIES RUNTIME_OUTPUT_DIRECTORY_RELEASE "${CMAKE_SOURCE_DIR}/..")
 target_link_options(Starfall PRIVATE /DELAYLOAD:mfplat.dll /DELAYLOAD:mfreadwrite.dll)
+
+# Bake once per HLSL change, including for the standalone movie workers.
+add_executable(StarfallShaderBake BakeShaders.cpp)
+target_compile_features(StarfallShaderBake PRIVATE cxx_std_20)
+target_compile_options(StarfallShaderBake PRIVATE /utf-8 /EHsc)
+target_link_libraries(StarfallShaderBake PRIVATE d3dcompiler)
+set(STARFALL_SHADER_FILE "${CMAKE_CURRENT_SOURCE_DIR}/../Content/Valley.hlsl")
+set(STARFALL_SHADER_PACK "${CMAKE_CURRENT_BINARY_DIR}/CompiledShaders.cpp")
+add_custom_command(OUTPUT "${STARFALL_SHADER_PACK}"
+    COMMAND StarfallShaderBake "${STARFALL_SHADER_FILE}" "${STARFALL_SHADER_PACK}"
+    DEPENDS StarfallShaderBake "${STARFALL_SHADER_FILE}"
+    VERBATIM)
+target_sources(Starfall PRIVATE "${STARFALL_SHADER_PACK}")

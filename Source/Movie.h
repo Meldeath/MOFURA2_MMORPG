@@ -1,5 +1,7 @@
 #pragma once
-#include "Director.h"
+#include "FlightTape.h"
+#include "Skiff.h"
+#include "StarReel.h"
 #include <mfapi.h>
 #include <mfidl.h>
 #include <mfreadwrite.h>
@@ -12,7 +14,8 @@ namespace cinema {
 struct Movie {
     ComPtr<IMFSinkWriter> writer;
     DWORD image = 0, sound = 0;
-    static constexpr int width = 1600, height = 900, fps = 30, audioHz = 48000, block = audioHz / fps;
+    static constexpr int fps = 30, audioHz = 48000, block = audioHz / fps;
+    int width = 1600, height = 900, renderHeight = 900;
     int frames = 0;
     bool com = false, mf = false;
     fs::path output, temporary;
@@ -30,7 +33,7 @@ struct Movie {
         if (com)
             CoUninitialize();
     }
-    static void sizeVideo(IMFMediaType *type) {
+    void sizeVideo(IMFMediaType *type) const {
         hr(type->SetGUID(MF_MT_MAJOR_TYPE, MFMediaType_Video));
         hr(type->SetUINT32(MF_MT_INTERLACE_MODE, MFVideoInterlace_Progressive));
         hr(MFSetAttributeSize(type, MF_MT_FRAME_SIZE, width, height));
@@ -45,7 +48,12 @@ struct Movie {
         hr(type->SetUINT32(MF_MT_AUDIO_SAMPLES_PER_SECOND, audioHz));
         hr(type->SetUINT32(MF_MT_AUDIO_BITS_PER_SAMPLE, 16));
     }
-    void begin(const fs::path &file, int count) {
+    void begin(const fs::path &file, int count, const atlas::OutputFormat &format = atlas::formats[0]) {
+        width = format.width;
+        height = format.height;
+        renderHeight = format.renderHeight();
+        check(width > 0 && height > 0 && !(width % 2) && !(height % 2) && renderHeight >= height,
+              "Film geometry");
         check(LoadLibraryExW(L"mfplat.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32) &&
                   LoadLibraryExW(L"mfreadwrite.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32),
               "Windows Media Foundation unavailable");
@@ -64,7 +72,7 @@ struct Movie {
         hr(MFCreateMediaType(&video));
         sizeVideo(video.Get());
         hr(video->SetGUID(MF_MT_SUBTYPE, MFVideoFormat_H264));
-        hr(video->SetUINT32(MF_MT_AVG_BITRATE, 17000000));
+        hr(video->SetUINT32(MF_MT_AVG_BITRATE, format.rate * 1000000));
         hr(video->SetUINT32(MF_MT_MPEG2_PROFILE, 100));
         hr(writer->AddStream(video.Get(), &image));
         hr(MFCreateMediaType(&outAudio));
@@ -102,7 +110,7 @@ struct Movie {
         hr(sample->SetSampleDuration((n + 1) * 10000000LL / fps - start));
         hr(writer->WriteSample(stream, sample.Get()));
     }
-    static void nv12(const BYTE *src, BYTE *dst) {
+    void nv12(const BYTE *src, BYTE *dst) const {
         // BT.709, studio range. Each chroma sample averages a 2x2 pixel block.
         BYTE *uv = dst + width * height;
         for (int y = 0; y < height; y += 2)
@@ -121,17 +129,42 @@ struct Movie {
                 *uv++ = BYTE(128 + ((112 * r - 102 * g - 10 * b + 512) >> 10));
             }
     }
-    void write(int n, const vector<BYTE> &pixels, const Pose &q, const Sound &audio, bool airborne) {
-        check(pixels.size() == width * height * 4, "Unexpected film size");
-        send(n, image, width * height * 3 / 2, [&](BYTE *dst) { nv12(pixels.data(), dst); });
-        float garden = lunar::influence(q.p);
+    void cue(const Sound &audio, int n, const char *name, float gain, float rate = 1.f, int offset = 0) {
+        const auto &clip = audio.clips.at(name);
+        check(clip.SampleRate == 32000 && clip.Channels == 2 && clip.BitsPerSample == 16,
+              "Film effect format");
+        effects.push_back({reinterpret_cast<const SHORT *>(clip.PcmBytes.data()),
+                           int(clip.PcmBytes.size() / 4), n * block + offset, gain,
+                           rate * 32000.f / audioHz});
+    }
+    void write(int n, const vector<BYTE> &pixels, const Pose &q, const Sound &audio, bool airborne,
+               bool cavern = false, bool sea = false, bool court = false, bool gardenFlight = false) {
+        check(pixels.size() == size_t(width) * renderHeight * 4, "Unexpected film size");
+        // Scope uses a centered 3840 x 1600 read from the native UHD canvas.
+        auto *start = pixels.data() + ((renderHeight - height) / 2) * width * 4;
+        send(n, image, width * height * 3 / 2, [&](BYTE *dst) { nv12(start, dst); });
+        float garden = cavern ? vault::depth(q.p.z) : lunar::influence(q.p);
         array<float, 6> target{q.snow ? 0.f : .61f * (1 - garden),
                                q.snow ? .736f * (1 - garden) : 0.f,
                                garden * .698f,
-                               .24f * sat(1 - abs(q.p.x - river(q.p.z)) / 14),
+                               .24f * lerp(sat(1 - abs(q.p.x - river(q.p.z)) / 14), .79f, cavern ? garden : 0.f),
                                .48f * sat(1 - dist(q.p, {32, 0, 59}) / 26),
                                q.snow ? 0.f : q.sky.y * .42f};
         array<const char *, 6> names{"haven", "midwinter", "grove", "river", "cascade", "rain"};
+        if (sea) {
+            names[1] = "breeze";
+            target = {.42f, .16f, 0, .23f, 0, 0};
+        }
+        if (court) {
+            float sky = 1 - smooth((q.p.z + 3) / 7);
+            names[1] = "breeze";
+            target = {.51f, .02f + .14f * sky, 0, .145f * sky, .18f * sky, 0};
+        }
+        if (gardenFlight) {
+            float glide = canopy::gust(q.p.z);
+            names[1] = "breeze";
+            target = {.43f, .12f + .37f * glide, 0, 0, .058f + .11f * glide, 0};
+        }
         if (airborne) {
             names[0] = "starwind";
             target[0] = .72f;
@@ -150,12 +183,7 @@ struct Movie {
                 int offset = int(round(delay * audioHz));
                 if (offset < 0 || offset >= block)
                     return;
-                const auto &clip = audio.clips.at(name);
-                check(clip.SampleRate == 32000 && clip.Channels == 2 && clip.BitsPerSample == 16,
-                      "Film effect format");
-                effects.push_back({reinterpret_cast<const SHORT *>(clip.PcmBytes.data()),
-                                   int(clip.PcmBytes.size() / 4), n * block + offset, gain,
-                                   rate * 32000.f / audioHz});
+                cue(audio, n, name, gain, rate, offset);
             });
         erase_if(effects, [&](const Effect &e) { return (n * block - e.start) * e.rate >= e.count; });
         send(n, sound, block * 4, [&](BYTE *dst) {
@@ -193,13 +221,14 @@ struct Movie {
               "Rename film");
     }
 };
-inline bool launch(Director &d) {
+inline bool launch(Director &d, const aerie::FlightTape *flight = nullptr,
+                   const water::RiverTape *boat = nullptr, const atlas::Reel *reel = nullptr) {
     if (d.worker) {
         d.say("이전 영상을 저장하고 있습니다");
         return false;
     }
     auto &list = d.preview ? d.show : d.seq;
-    if (!list.count()) {
+    if (reel ? reel->shots.empty() : !boat && !flight && !list.count()) {
         d.say("저장할 구도가 없습니다");
         return false;
     }
@@ -210,7 +239,13 @@ inline bool launch(Director &d) {
         return false;
     d.job = to_string(GetTickCount64()) + to_string(GetCurrentProcessId());
     string base = folder + d.job;
-    if (fs::exists(base + ".mp4", ec) || !list.save(base + ".json", false))
+    if (fs::exists(base + ".mp4", ec) || fs::exists(base + ".json", ec) || fs::exists(base + ".flight.json", ec) ||
+        fs::exists(base + ".river.json", ec) ||
+        fs::exists(base + ".reel.json", ec) ||
+        !(reel     ? reel->write(base + ".reel.json", false)
+          : boat     ? boat->save(base + ".river.json")
+          : flight ? flight->save(base + ".flight.json")
+                   : list.save(base + ".json", false)))
         return false;
     wchar_t exe[MAX_PATH];
     DWORD length = GetModuleFileNameW(nullptr, exe, MAX_PATH);
@@ -227,6 +262,8 @@ inline bool launch(Director &d) {
         return false;
     CloseHandle(pi.hThread);
     d.worker = pi.hProcess;
+    d.pollDelay = 0;
+    d.progress = 0;
     d.say("영상 저장 시작    ·    Saved/Films");
     return true;
 }

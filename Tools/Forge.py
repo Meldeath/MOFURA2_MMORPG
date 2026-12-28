@@ -721,6 +721,20 @@ solstice=root/'Tools'/'Solstice.py'
 exec(compile(solstice.read_text(encoding='utf8'),str(solstice),'exec'),globals().copy())
 harbor=root/'Tools'/'Harbor.py'
 exec(compile(harbor.read_text(encoding='utf8'),str(harbor),'exec'),globals().copy())
+skiff=root/'Tools'/'Skiff.py'
+exec(compile(skiff.read_text(encoding='utf8'),str(skiff),'exec'),globals().copy())
+grotto=root/'Tools'/'Grotto.py'
+exec(compile(grotto.read_text(encoding='utf8'),str(grotto),'exec'),globals().copy())
+orrery=root/'Tools'/'Orrery.py'
+exec(compile(orrery.read_text(encoding='utf8'),str(orrery),'exec'),globals().copy())
+dawn=root/'Tools'/'Dawn.py'
+exec(compile(dawn.read_text(encoding='utf8'),str(dawn),'exec'),globals().copy())
+palace=root/'Tools'/'Palace.py'
+exec(compile(palace.read_text(encoding='utf8'),str(palace),'exec'),globals().copy())
+canopy=root/'Tools'/'Canopy.py'
+exec(compile(canopy.read_text(encoding='utf8'),str(canopy),'exec'),globals().copy())
+atlas=root/'Tools'/'Atlas.py'
+exec(compile(atlas.read_text(encoding='utf8'),str(atlas),'exec'),globals().copy())
 for screen in bpy.data.screens:
     for area in screen.areas:
         if area.type=='VIEW_3D':

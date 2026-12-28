@@ -5,6 +5,8 @@
 #include "Festival.h"
 #include "MoonGarden.h"
 #include "Solstice.h"
+#include "StormRecord.h"
+#include "Sanctum.h"
 struct Sound {
     Mofura::XAudio2AudioDevice device;
     map<string, Mofura::WavAudioData> clips;
@@ -26,12 +28,14 @@ struct Sound {
             clips[f.path().stem().string()] = std::move(d);
         }
         for (const char *name :
-             {"haven",     "river",    "step",      "hoof",      "accept", "menu",    "mend",
-              "glide",     "slash",    "bolt",      "impact",    "nova",   "string",  "frost",
-              "rumble",    "comet",    "swallows",  "rocket",    "bloom",  "perfect", "finisher",
-              "riposte",   "harp",     "door",      "song",      "fire",   "whale",   "breeze",
-              "cascade",   "belfry",   "rain",      "thunder",   "grove",  "facet",   "align",
-              "resonance", "snowstep", "midwinter", "windchime", "sleigh", "starwind"})
+             {"haven",    "river",  "step",   "hoof",      "accept",   "menu",      "mend",      "glide",
+              "slash",    "bolt",   "impact", "nova",      "string",   "frost",     "rumble",    "comet",
+              "swallows", "rocket", "bloom",  "perfect",   "finisher", "riposte",   "harp",      "door",
+              "song",     "fire",   "whale",  "breeze",    "cascade",  "belfry",    "rain",      "thunder",
+              "grove",    "facet",  "align",  "resonance", "snowstep", "midwinter", "windchime", "sleigh",
+              "starwind", "paddle", "sluice", "ratchet",   "unfold",   "bayPing",   "bayHook",
+              "convoyGun", "convoyWard", "lakeSplash", "lakeReel",
+              "harborFoam", "harborGate", "riftCall", "riftBreak", "frostParry", "frostGale", "emberWind", "emberCrack", "siegeDive", "siegeWard"})
             check(clips.contains(name), format("Missing audio {}", name));
         playbackRequested = !quiet;
         reconnect();
@@ -110,19 +114,33 @@ struct Sound {
             thunder = 0;
         }
     }
-    void update(V p, Hall room = Hall::Outside) {
+    void update(V p, Hall room = Hall::Outside, float cave = 0, bool sea = false, bool court = false, float glide = -1) {
         reconnect();
         if (!device.IsInitialized())
             return;
-        float garden = room == Hall::Outside ? lunar::influence(p) : 0;
+        float garden = sea ? 0 : room == Hall::Outside ? max(cave, lunar::influence(p)) : 0;
         device.SetVolume(groveBed, muted ? 0 : .48f * garden);
         device.SetVolume(music, muted ? 0 : room == Hall::Outside ? .255f * (1 - .82f * garden) : .116f);
         device.SetVolume(fire, muted || room != Hall::Inn ? 0 : .31f);
         float riverD = abs(p.x - river(p.z));
         float outside = muted || room != Hall::Outside ? 0.f : 1.f;
-        device.SetVolume(water, outside * .24f * sat(1 - riverD / 16));
-        device.SetVolume(breeze, outside * (.074f + .19f * smooth((abs(p.x) - 13) / 20)));
-        device.SetVolume(cascade, outside * .58f * smooth(1 - dist(p, {32, 0, 59}) / 32));
+        device.SetVolume(water,
+                         sea ? outside * .22f : outside * .24f * lerp(sat(1 - riverD / 16), .79f, cave));
+        device.SetVolume(breeze, outside * (1 - cave) * (.074f + .19f * smooth((abs(p.x) - 13) / 20)));
+        device.SetVolume(cascade, sea ? 0 : outside * .58f * smooth(1 - dist(p, {32, 0, 59}) / 32));
+        if (glide >= 0) {
+            device.SetVolume(music, outside * .217f);
+            device.SetVolume(groveBed, 0);
+            device.SetVolume(water, 0);
+            device.SetVolume(breeze, outside * (.12f + .37f * glide));
+            device.SetVolume(cascade, outside * (.058f + .11f * glide));
+        }
+        if (court) {
+            float sky = 1 - smooth((p.z + 3) / 7);
+            device.SetVolume(water, outside * .145f * sky);
+            device.SetVolume(breeze, outside * (.02f + .14f * sky));
+            device.SetVolume(cascade, outside * .18f * sky);
+        }
         erase_if(playing, [&](auto id) {
             if (device.IsPlaying(id))
                 return false;
@@ -241,10 +259,10 @@ struct Controls {
     bool use = false, jump = false, dash = false, ride = false, cycle = false, tab = false, run = false,
          potion = false, trade = false, guide = false, order = false;
     bool skills[4]{};
-    bool hall = false, pet = false, garden = false;
+    bool hall = false, pet = false, garden = false, interrupt = false, guard = false;
     int tone = 0;
 };
-struct Adventure {
+struct JourneyState {
     struct Trial {
         bool active = false;
         int result = 0, perfect = 0, finishers = 0, damage = 0;
@@ -279,13 +297,8 @@ struct Adventure {
         for (auto &e : enemies)
             e.counterWindow = false;
     }
-    Valley world;
-    lunar::Garden garden;
     lunar::Animation lunarMotion;
     solstice::Tracks trailSnow;
-    Navigation nav;
-    Town town;
-    Halls room;
     Festival festival;
     float nextSong = 1.54f;
     bool merchant = false;
@@ -294,7 +307,6 @@ struct Adventure {
     V trailStart{}, trailEnd{};
     int trailQuest = -1;
     float trailTime = 0;
-    Sound sound;
     Profile hero;
     Companion party[3];
     vector<Enemy> enemies;
@@ -310,13 +322,32 @@ struct Adventure {
     V dashDir;
     string toast;
     bool saved = false;
+};
+#include "Highlands.h"
+struct Adventure : JourneyState {
+    Valley world;
+    lunar::Garden garden;
+    Navigation nav;
+    Town town;
+    Halls room;
+    Sound sound;
+    storm::Record stormRecord;
+    eclipse::Archive sanctum, belfry;
+    eclipse::Run raid;
+    unique_ptr<JourneyState> suspended;
+#include "SanctumFight.inl"
+#include "BelfryFight.inl"
+#include "HighlandPlay.inl"
     fs::path file = "Saved/Journey.json";
     static fs::path slotFile(int slot, bool validation = false) {
         return fs::path(validation ? "Saved/Validation" : "Saved") /
                (slot == 0 ? string("Journey.json") : format("Journey-{}.json", slot + 1));
     }
     int level() const { return 1 + hero.xp / 140; }
-    int maxHP() const { return 160 + level() * 15 + (hero.job == 0 ? 35 : 0); }
+    int manaRate() const { return 8 + (!trial.active && stormRecord.port.restored() ? 2 : 0); }
+    int maxHP() const {
+        return 160 + level() * 15 + (hero.job == 0 ? 35 : 0) + (trial.active ? 0 : stormRecord.bonus());
+    }
     int alliesCount() const { return int(hero.quest >= 3) + int(hero.quest >= 7) + int(hero.quest >= 8); }
     bool done() const { return hero.quest >= int(quests.size()); }
     bool celebrates() const { return done() || !pending(); }
@@ -366,7 +397,11 @@ struct Adventure {
     bool usable() const {
         return nearQuest() && quest().kind != Hunt && quest().kind != Boss && quest().kind != Ride;
     }
-    bool visible(const Enemy &e) const { return e.type != 2 || hero.quest == 12 || done(); }
+    bool visible(const Enemy &e) const {
+        if (raid.active)
+            return e.type != 2 || !raid.binds();
+        return e.type != 2 || hero.quest == 12 || done();
+    }
     bool wanted(const Enemy &e) const {
         return !done() && ((hero.quest == 5 && e.type == 0) || (hero.quest == 9 && e.type == 1) ||
                            (hero.quest == 12 && e.type == 2));
@@ -672,6 +707,16 @@ struct Adventure {
         auto &e = enemies[i];
         if (e.hp <= 0)
             return;
+        if (raid.active && e.type == 2) {
+            if (raid.binds())
+                return;
+            if (raid.stun > 0)
+                value = round(value * 1.4f);
+            float floor = raid.seals == 0 ? .66f : raid.seals == 1 ? .33f : 0.f;
+            value = min(value, max(0.f, e.hp - e.maxhp * floor));
+            if (value <= 0)
+                return;
+        }
         e.hp -= value;
         e.hit = .2f;
         int nearHits = 0;
@@ -689,6 +734,17 @@ struct Adventure {
         e.counterWindow = false;
         if (target == i)
             target = -1;
+        if (raid.active) {
+            if (e.type == 2)
+                finishSanctum(true, raid.frost.on ? "서리 동력핵 파괴" : "일식의 수호자 격파");
+            else {
+                if (e.type == 3)
+                    ++raid.shattered;
+                sound.play(e.type == 3 ? "riftBreak" : "impact", .36f, 1.21f);
+                effects.push_back({e.p, {}, rgb(0xd378ff), 0, .64f, 8});
+            }
+            return;
+        }
         if (trial.active) {
             if (e.type == 2) {
                 trial.result = 1;
@@ -727,7 +783,7 @@ struct Adventure {
             return;
         int j = hero.job;
         if (id == 3) {
-            health = min(float(maxHP()), health + 86);
+            health = min(float(maxHP()), health + (!trial.active && belfry.earned(0) ? 110 : 86));
             for (auto &f : party)
                 f.hp = 100;
             effects.push_back({hero.p, {}, rgb(0x5affb9), 0, 1.15f, 2});
@@ -814,15 +870,25 @@ struct Adventure {
         }
         bool bonus = player && counter > 0;
         bool third = player && hit.link == 3;
+        int lightning = bonus && !trial.active ? stormRecord.bolt() : 0;
         float power = round(hit.power * (bonus ? 1.6f : 1.f) * (third ? 1.48f : hit.link == 2 ? 1.13f : 1.f));
+        if (!player && !trial.active && belfry.earned(1))
+            power = round(power * 1.2f);
         if (id > 0)
             effects.push_back({center, {}, hit.hue, 0, .85f, id == 1 ? 1 : 5 + hit.job});
         V point = center + V{0, locked.type == 2 ? 2.6f : .84f, 0};
         if (player) {
             if (trial.active) {
-                trial.damage += int(min(power, locked.hp));
+                if (!raid.active)
+                    trial.damage += int(min(power, locked.hp));
                 if (third)
                     trial.finishers++;
+            }
+            if (third && !trial.active && sanctum.earned(0)) {
+                float healed = min(8.f, max(0.f, maxHP() - health));
+                health += healed;
+                if (healed >= 1)
+                    numbers.push_back({hero.p + V{0, 2, 0}, format("+{}", int(healed)), 0x86ffbf});
             }
             if (!id) {
                 chain = hit.link;
@@ -852,22 +918,55 @@ struct Adventure {
                 continue;
             if (hit.job == 1 && id == 1 && e.type != 2)
                 e.chill = 2.3f;
-            damage(i, power, bonus || third);
+            float before = e.hp;
+            damage(i, power + (i == hit.foe ? lightning : 0), bonus || third);
+            if (raid.frost.on && e.type == 2) {
+                float gain = player ? .221f : member == 0 ? 3.86f : .53f;
+                raid.frost.raise(member + 1, (before - e.hp) * gain);
+            }
+            if (player && raid.active)
+                trial.damage += int(round(before - e.hp));
+        }
+        if (lightning) {
+            // A single empowered strike conducts to the two closest unobstructed targets.
+            vector<pair<float, int>> nearFoes;
+            for (int i = 0; i < int(enemies.size()); ++i) {
+                const auto &e = enemies[i];
+                float range = dist(center, e.p);
+                if (i != hit.foe && e.hp > 0 && visible(e) && range <= 6 && canHit(center, e.p))
+                    nearFoes.emplace_back(range, i);
+            }
+            sort(nearFoes.begin(), nearFoes.end());
+            effects.push_back({point + V{0, 6.5f, 0}, point, rgb(0x68ecff), 0, .43f, 12});
+            for (int k = 0; k < min(2, int(nearFoes.size())); k++) {
+                int j = nearFoes[k].second;
+                auto &e = enemies[j];
+                V to = e.p + V{0, e.type == 2 ? 2.6f : .84f, 0};
+                effects.push_back({point, to, rgb(0x68ecff), 0, .43f, 12});
+                damage(j, float(lightning), true);
+            }
+            sound.play("thunder", .32f, 1.26f);
         }
         hit = {};
+    }
+    void perfectDodge() {
+        if (trial.active)
+            trial.perfect++;
+        counter = 3.f;
+        dodgeCue = .72f;
+        mana = min(100.f, mana + 20);
+        cd[0] = 0;
+        attack = 0;
+        sound.play("perfect", .63f);
+        effects.push_back({hero.p, {}, rgb(0x42fff5), 0, .52f, 11});
+        if (!trial.active && sanctum.earned(1))
+            for (int i = 1; i <= 3; ++i)
+                cd[i] = max(0.f, cd[i] - 1.5f);
     }
     void takeHit(Enemy &e, float power) {
         bool inRange = dist(hero.p, e.strike) < e.blast() && abs(hero.p.y - e.strike.y) < 2.7f;
         if (evade > 0 && e.counterWindow && dodgeCue <= 0) {
-            if (trial.active)
-                trial.perfect++;
-            counter = 3.f;
-            dodgeCue = .72f;
-            mana = min(100.f, mana + 20);
-            cd[0] = 0;
-            attack = 0;
-            sound.play("perfect", .63f);
-            effects.push_back({hero.p, {}, rgb(0x42fff5), 0, .52f, 11});
+            perfectDodge();
         } else if (evade <= 0 && inRange && canHit(e.p, hero.p)) {
             health -= power;
             flinch = e.type == 2 ? .42f : .26f;
@@ -878,10 +977,14 @@ struct Adventure {
         e.counterWindow = false;
     }
     void fight(float dt) {
-        float closestD = 999;
+        if (raid.active && trial.result)
+            return;
+        float closestD = raid.active ? 0.f : 999.f;
         for (int i = 0; i < int(enemies.size()); i++) {
             auto &e = enemies[i];
             if (!visible(e))
+                continue;
+            if (raid.active && (e.hp <= 0 || e.type == 2 || e.type == 3))
                 continue;
             if (e.hp <= 0) {
                 if ((e.dead -= dt) <= 0) {
@@ -922,7 +1025,7 @@ struct Adventure {
                 }
                 continue;
             }
-            bool aggro = (d < (boss ? 22.f : 6.f) || e.hp < e.maxhp && d < 25) && dist(e.home, hero.p) < 31;
+            bool aggro = raid.active || (d < (boss ? 22.f : 6.f) || e.hp < e.maxhp && d < 25) && dist(e.home, hero.p) < 31;
             V destination = aggro ? hero.p : e.home + dir(clock * .41f + i * 5.f) * (boss ? 0 : 1.41f);
             if (aggro)
                 closestD = min(closestD, d);
@@ -962,7 +1065,10 @@ struct Adventure {
         if (health <= 0) {
             if (trial.active) {
                 health = 0;
-                trial.result = -1;
+                if (raid.active)
+                    finishSanctum(false, "전투 불능");
+                else
+                    trial.result = -1;
                 return;
             }
             health = float(maxHP());
@@ -983,7 +1089,7 @@ struct Adventure {
             a.atk -= dt;
             if (rest <= 0)
                 a.hp = min(100.f, a.hp + dt * 12);
-            if (a.hp <= 0) {
+            if (a.hp <= 0 || (raid.frost.on && raid.binds() && k == frost::Chimes::healer)) {
                 a.running = false;
                 continue;
             }
@@ -1031,6 +1137,8 @@ struct Adventure {
             }
             if (a.fleeing)
                 goal = a.refuge;
+            if (raid.active)
+                evadeSanctum(a, k, goal);
             goal = nav.snap(world, goal);
             if (!engage && !a.fleeing && !world.clearWalk(hero.p, goal, .29f))
                 goal = nav.snap(world, hero.p);
@@ -1053,6 +1161,8 @@ struct Adventure {
                 continue;
             if (!a.running && engage)
                 a.yaw += remainder(heading(enemies[foe].p - a.p) - a.yaw, tau) * min(1.f, dt * 11);
+            if (raid.frost.on && k == frost::Chimes::healer && a.cd <= 0 && belfryHeal())
+                continue;
             if (k == 1 && a.cd <= 0 && health < maxHP() * .71f && dist(a.p, hero.p) < 18 && canHit(a.p, hero.p)) {
                 a.cd = 6;
                 health = min(float(maxHP()), health + 36);
@@ -1286,7 +1396,7 @@ struct Adventure {
     }
     void tick(float dt, Controls in) {
         if (trial.active) {
-            if (trial.result)
+            if (trial.result || raid.lobby)
                 return;
             trial.time += dt;
             in.garden = in.hall = in.pet = in.guide = in.ride = in.cycle = in.trade = in.use = false;
@@ -1310,7 +1420,8 @@ struct Adventure {
                 sound.play("swallows", .071f, 1 + .12f * sin(clock * 2.63f));
             nextSong = clock + 6.6f + 2.5f * sin(clock * 5.21f);
         }
-        town.step(world, nav, dt, clock, hero.p);
+        if (!raid.active)
+            town.step(world, nav, dt, clock, hero.p);
         erase_if(effects, [&](Effect &e) {
             e.elapsed += dt;
             return e.elapsed > e.duration;
@@ -1406,7 +1517,7 @@ struct Adventure {
         evade = max(0.f, evade - dt);
         dodge = max(0.f, dodge - dt);
         attack = max(0.f, attack - dt);
-        mana = min(100.f, mana + dt * 8);
+        mana = min(100.f, mana + dt * manaRate());
         // Finish existing actions before accepting new input so frame zero is never charged to a new shot.
         resolve(strike, dt);
         for (int k = 0; k < alliesCount(); k++)
@@ -1432,6 +1543,8 @@ struct Adventure {
             }
         }
         if (in.dash && dodge <= 0 && grounded) {
+            if (raid.active && raid.wind > 0 && raid.wind <= .22f && raid.pattern != eclipse::Run::Gale && raid.unsafe(hero.p))
+                enemies.back().counterWindow = true;
             for (auto &e : enemies) {
                 if (visible(e) && e.hp > 0 && e.wind > 0 && e.wind <= .22f && dist(e.strike, hero.p) < e.blast() &&
                     abs(e.strike.y - hero.p.y) < 2.7f)
@@ -1509,6 +1622,10 @@ struct Adventure {
         }
         if (!done() && quest().kind == Ride && nearQuest() && riding)
             complete();
+        if (raid.frost.on)
+            belfryStep(dt, in.interrupt, in.guard);
+        else if (raid.active)
+            sanctumStep(dt, in.interrupt);
         fight(dt);
         if (saveTime > 12)
             save();

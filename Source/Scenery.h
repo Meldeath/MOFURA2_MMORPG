@@ -1,5 +1,13 @@
 #pragma once
 #include "Director.h"
+#include "FlightTape.h"
+#include "StarReel.h"
+#include "StormRaid.h"
+#include "Moonbay.h"
+#include "Convoy.h"
+#include "Angling.h"
+#include "Harbor.h"
+#include <optional>
 
 // These shots own a separate camera clock. No player position, time, quest or
 // actor state is updated, even if the gallery opens during a running journey.
@@ -128,6 +136,114 @@ struct LandscapeTour {
                                         71,
                                         pi}}};
     cinema::Director director;
+    aerie::Pilot pilot;
+    aerie::FlightTape tape;
+    water::Skiff skiff;
+    water::RiverTape riverTape;
+    atlas::Route route;
+    storm::Raid raid;
+    bay::Voyage salvage;
+    convoy::Run escort;
+    angling::Session fishing;
+    harbor::Voyage port;
+    atlas::Studio studio;
+    atlas::Reel reel;
+    void openAtlas(const fs::path &journal) {
+        bool fromPlace = skiff.active;
+        begin();
+        weather = {};
+        weather.kind = Weather::Clear;
+        berth.reset();
+        mooring.reset();
+        balcony.reset();
+        route.open(journal);
+        if (fromPlace) {
+            route.adopt(skiff);
+        } else {
+            skiff = {};
+            riverTape = {};
+        }
+    }
+    void sail(bool cavern = false) {
+        director.preview = director.open = director.hold = false;
+        pilot.active = false;
+        hidden = false;
+        skiff.reset(cavern);
+        riverTape = {};
+        weather.level = weather.winter ? Weather::snow(0) : V{};
+        weather.from = weather.level;
+        weather.blend = 1;
+    }
+    optional<water::Skiff> berth;
+    optional<water::Skiff> mooring;
+    optional<water::Skiff> balcony;
+    void enterCanopy() {
+        if (skiff.active && skiff.walk.active)
+            balcony = skiff;
+        else if (!skiff.active || !skiff.trail.active) {
+            balcony.reset();
+            if (skiff.active && skiff.sea.active)
+                mooring = skiff;
+            else
+                mooring.reset();
+        }
+        sail();
+        skiff.takeWing();
+    }
+    void enterPalace() {
+        if (skiff.active && skiff.trail.active && balcony) {
+            skiff = move(*balcony);
+            balcony.reset();
+            riverTape = {};
+            skiff.frozen = skiff.guide = hidden = false;
+            return;
+        }
+        if (skiff.active && skiff.sea.active)
+            mooring = skiff;
+        else if (!skiff.active || (!skiff.walk.active && !skiff.trail.active))
+            mooring.reset();
+        sail();
+        skiff.landPalace();
+    }
+    void archipelago() {
+        if (skiff.active && (skiff.walk.active || skiff.trail.active) && mooring) {
+            skiff = move(*mooring);
+            mooring.reset();
+            riverTape = {};
+            skiff.frozen = skiff.guide = hidden = false;
+            return;
+        }
+        if (skiff.active && skiff.chart.active)
+            berth = skiff;
+        else if (!skiff.active || !skiff.sea.active)
+            berth.reset();
+        sail();
+        skiff.depart();
+    }
+    void examine() {
+        if (skiff.active && skiff.sea.active && berth) {
+            skiff = move(*berth);
+            berth.reset();
+            riverTape = {};
+            hidden = false;
+            skiff.frozen = skiff.guide = false;
+            return;
+        }
+        if (!skiff.active || !skiff.cavern || !skiff.done() || skiff.z < 112)
+            sail(true);
+        skiff.openChart();
+        hidden = false;
+    }
+    void helm(bool test, const Valley &world) {
+        director.preview = director.open = director.hold = false;
+        skiff.active = false;
+        pilot.start(world, test);
+        tape = {};
+        hidden = false;
+        weather.level = weather.winter ? Weather::snow(0) : V{};
+        weather.from = weather.level;
+        weather.blend = 1;
+    }
     void restorePose(const cinema::Pose &p) {
         flight = {true, true, p.p, {}, dir(p.yaw) * cos(p.tilt) + V{0, sin(p.tilt), 0}, p.lens, p.sun};
         light = -1;
@@ -225,6 +341,10 @@ struct LandscapeTour {
         light = -1;
     }
     void begin(bool clean = false) {
+        studio.active = false;
+        route.active = false;
+        pilot.active = false;
+        skiff.active = false;
         director.open = director.preview = director.hold = false;
         director.notice = 0;
         active = true;
@@ -240,6 +360,8 @@ struct LandscapeTour {
         select(0);
     }
     void board(bool test, const Valley &world) {
+        pilot.active = false;
+        skiff.active = false;
         director.read(test, world);
         if (!director.open) {
             // Leave a usable camera over the apron when entering the editor from a ride.
@@ -287,6 +409,46 @@ struct LandscapeTour {
         return p;
     }
     void render(Adventure &g, Meshes &m, Scene &scene, float w, float h, bool audio) {
+        if (fishing.active) {
+            fishing.render(m, scene, w, h);
+            if (audio)
+                g.sound.update(scene.pos(), Hall::Outside, 0, true);
+            return;
+        }
+        if (escort.active) {
+            escort.render(m, scene, w, h);
+            if (audio)
+                g.sound.update(scene.pos(), Hall::Outside, 0, true);
+            return;
+        }
+        if (salvage.active) {
+            salvage.render(m, scene, w, h);
+            if (audio)
+                g.sound.update(scene.pos(), Hall::Outside, 0, true);
+            return;
+        }
+        if (port.active && !port.inRaid) {
+            port.render(m, scene, w, h);
+            if (audio)
+                g.sound.update(scene.pos(), Hall::Outside, 0, true);
+            return;
+        }
+        if (raid.active) {
+            raid.render(m, scene, w, h);
+            if (audio)
+                g.sound.update(scene.pos(), Hall::Outside, 0, true);
+            return;
+        }
+        // A studio subject is never fed to the live tape, audio listener or progress journal.
+        const auto &skiff = studio.active ? studio.subject : this->skiff;
+        if (studio.active)
+            audio = false;
+        if (route.active && route.browsing && !studio.active) {
+            director.current = atlas::draw(route, m, scene, w, h);
+            if (audio)
+                g.sound.update(scene.pos(), Hall::Outside, 0, false, false, 0);
+            return;
+        }
         Shot shot = current();
         if (stormRoute && !grove && !weather.winter) {
             if (index == 0) {
@@ -348,26 +510,78 @@ struct LandscapeTour {
         bool custom = editor.preview;
         Weather climate = weather;
         float lens = clamp(shot.fov + zoom, 24.f, 84.f);
-        if (custom) {
-            auto q = editor.show.sample(editor.playhead, editor.segment);
+        if (custom || pilot.active || skiff.active) {
+            auto q = studio.active ? studio.camera(weather)
+                     : skiff.active   ? (riverTape.replay ? riverTape.lens : skiff.camera(weather))
+                     : tape.replay  ? tape.lens
+                     : pilot.active ? pilot.camera(array<float, 4>{.18f, 1.67f, pi, -1.43f}[pilot.light], weather)
+                                    : editor.show.sample(editor.playhead, editor.segment);
             p = q.p;
             forward = dir(q.yaw) * cos(q.tilt) + V{0, sin(q.tilt), 0};
             lens = q.lens;
             sun = q.sun;
-            t = editor.playhead + (editor.show.voyage ? 0.f : 2.36f);
+            t = skiff.active   ? skiff.time
+                : pilot.active ? pilot.time
+                               : editor.playhead + (editor.show.voyage ? 0.f : 2.36f);
             climate = {};
             climate.level = q.sky;
             climate.winter = q.snow;
             editor.current = q;
         }
         float daylight = smooth(.55f + .81f * cos(sun));
+        bool composing = studio.active && reel.opened;
+        atlas::ReelViewport frame{unsigned(w), unsigned(h)};
+        if (composing)
+            lens = frame.lens(lens);
         scene.camera(p, p + forward, p + forward * 16, t, daylight, sun, lens, w, h);
+        if (route.active)
+            scene.transit.x = route.cover();
+        if (studio.active)
+            studio.drawSettings(scene);
+        if (composing)
+            frame.focus(scene, reel.preview().crop);
         int j = 0;
         for (V l : g.world.lamps)
             if (dist(l, p) < 21 && j < 8)
                 scene.lights[j++] = {l.x, l.y, l.z, 3.22f - 3.04f * daylight};
         m.start();
-        g.world.submit(m, scene, t);
+        if (skiff.active && skiff.trail.active) {
+            canopy::draw(skiff.trail, t, m, scene);
+            if (audio) {
+                riverTape.capture(skiff, editor.current);
+                g.sound.update(p, Hall::Outside, 0, false, false, canopy::gust(p.z));
+            }
+            return;
+        }
+        if (skiff.active && skiff.walk.active) {
+            palace::draw(skiff.walk, t, m, scene);
+            if (audio) {
+                riverTape.capture(skiff, editor.current);
+                g.sound.update(p, Hall::Outside, 0, false, true);
+            }
+            return;
+        }
+        if (skiff.active && skiff.sea.active) {
+            dawn::scenery(skiff, m, scene);
+            if (audio) {
+                riverTape.capture(skiff, editor.current);
+                g.sound.update(p, Hall::Outside, 0, true);
+            }
+            return;
+        }
+        if (skiff.active && skiff.cavern) {
+            if (p.z < 59.5f)
+                g.world.submit(m, scene, t);
+            vault::scenery(skiff, m, scene);
+            if (!skiff.chart.active)
+                skiff.draw(m, scene);
+            if (audio) {
+                riverTape.capture(skiff, editor.current);
+                g.sound.update(p, Hall::Outside, vault::depth(p.z));
+            }
+            return;
+        }
+        g.world.submit(m, scene, t, pilot.active ? &pilot.ship : nullptr, pilot.rotor);
         // The tour has no gameplay overlay, so it also supplies the entrance
         // that would otherwise only be submitted alongside interaction markers.
         if (dist(p, {-4, 0, 110}) < 81) {
@@ -380,7 +594,29 @@ struct LandscapeTour {
                 batch.scenery = unsigned(batch.items.size());
             }
         }
+        if (skiff.active)
+            skiff.draw(m, scene);
         climate.submit(scene, m);
+        if (skiff.active) {
+            g.garden.submit(scene, m, 0, {});
+            if (audio) {
+                riverTape.capture(skiff, editor.current);
+                g.sound.update(p);
+            }
+            return;
+        }
+        if (pilot.active) {
+            g.garden.submit(scene, m, 0, {});
+            // Aerial views stay above the garden's twilight layer.
+            scene.cloud.y *= smooth((24 - p.y) / 15);
+            scene.sun.w = daylight * (1 - .74f * scene.cloud.y);
+            pilot.draw(m);
+            if (audio)
+                tape.capture(pilot, editor.current);
+            if (audio)
+                g.sound.update(p);
+            return;
+        }
         if (custom) {
             g.garden.submit(scene, m, editor.current.garden, {});
             if (editor.current.fireworks && daylight < .25f) {

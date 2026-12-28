@@ -3,16 +3,20 @@
 #include "Photograph.h"
 #include <dxgi1_6.h>
 namespace star {
+namespace baked {
+bool matches(std::string_view src);
+std::string_view find(std::string_view name, std::string_view type);
+} // namespace baked
 using namespace Mofura;
 using State = RHIResourceState;
 using Usage = RHITextureUsage;
 struct Surface {
     unique_ptr<RHITexture> tex;
     RHITextureView target, srv;
-    void init(D3D12RHI &r, unsigned w, unsigned h, bool depth, bool output = false) {
+    void init(D3D12RHI &r, unsigned w, unsigned h, bool depth, bool output = false, bool still = false) {
         tex = r.CreateTexture({w, h, 1,
                                depth    ? RHITextureFormat::D32Float
-                               : output ? RHITextureFormat::RGBA8Unorm
+                               : (output || still) ? RHITextureFormat::RGBA8Unorm
                                         : RHITextureFormat::RGBA16Float,
                                (depth ? Usage::DepthStencil : Usage::RenderTarget) |
                                    (output ? Usage::CopySource : Usage::ShaderResource)});
@@ -52,7 +56,8 @@ struct Buffer {
 };
 struct Frame {
     unique_ptr<RHICommandList> cmd;
-    Buffer instances, cb;
+    Buffer instances, cb, terrain;
+    unsigned terrainVersion = 0;
 };
 struct Renderer {
     D3D12RHI r;
@@ -61,8 +66,9 @@ struct Renderer {
     using Pipeline = ComPtr<ID3D12PipelineState>;
     Pipeline opaque, fx, sky, finish, shadow, rainShadow, reflectedScene, reflectedSky;
     Surface reflection, reflectionDepth, shelter;
+    array<Surface,8> strips;
     unsigned shelterFrames = 0;
-    unsigned reflectedFrames = 0;
+    unsigned reflectedFrames = 0, packedStages = 0, compiledStages = 0;
     Surface depth, hdr, output, sunMap, portraitDepth, portraitColor;
     bool allowSupersampling = true;
     Buffer geo;
@@ -74,6 +80,9 @@ struct Renderer {
     ~Renderer() {
         if (r.IsInitialized())
             r.WaitForGraphicsQueue();
+        for (auto &surface : strips)
+            if (surface.tex)
+                surface.release(r);
         if (gui) {
             ImGui_ImplDX12_Shutdown();
             ImGui_ImplWin32_Shutdown();
@@ -107,10 +116,24 @@ struct Renderer {
         hr(D3D12SerializeRootSignature(&desc, D3D_ROOT_SIGNATURE_VERSION_1, &blob, &errors));
         hr(r.GetDevice()->CreateRootSignature(0, blob->GetBufferPointer(), blob->GetBufferSize(),
                                               IID_PPV_ARGS(&signature)));
+        ifstream input("Content/Valley.hlsl", ios::binary);
+        string hlsl{istreambuf_iterator<char>(input), {}};
+        check(!input.bad() && !hlsl.empty(), "Missing Valley.hlsl");
+        const bool current = baked::matches(hlsl);
         auto shader = [&](const char *name, const char *type) {
             ComPtr<ID3DBlob> b, err;
-            auto result = D3DCompileFromFile(L"Content/Valley.hlsl", nullptr, nullptr, name, type,
-                                             D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &b, &err);
+            if (current) {
+                auto bytes = baked::find(name, type);
+                if (!bytes.empty()) {
+                    hr(D3DCreateBlob(bytes.size(), &b));
+                    memcpy(b->GetBufferPointer(), bytes.data(), bytes.size());
+                    ++packedStages;
+                    return b;
+                }
+            }
+            ++compiledStages;
+            auto result = D3DCompile(hlsl.data(), hlsl.size(), "Content/Valley.hlsl", nullptr, nullptr, name,
+                                     type, D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &b, &err);
             if (FAILED(result))
                 throw runtime_error(err ? (char *)err->GetBufferPointer() : "Missing Valley.hlsl");
             return b;
@@ -250,10 +273,10 @@ struct Renderer {
         check(ImGui_ImplDX12_Init(&info), "DX12 UI");
         gui = true;
     }
-    void render(const Scene &scene, Meshes &meshes, string capture = "") {
+    void render(const Scene &scene, Meshes &meshes, string capture = "", PhotoFrame crop = {}, int tile = -1) {
         // Use four scene samples per output pixel for close-ups. The bilinear HDR lookup
         // in the finish pass resolves the 2x2 footprint. Keep text and the HUD at native size.
-        bool highQuality = capture == "film" || scene.frame.z >= 2 || capture.ends_with("SceneryReel.ppm") ||
+        bool highQuality = scene.optics.w > 0 || capture == "film" || scene.frame.z >= 2 || capture.ends_with("SceneryReel.ppm") ||
                            capture.ends_with("WinterReel.ppm") || capture.ends_with("GardenReel.ppm") ||
                            capture.ends_with("WeatherReel.ppm") || capture.starts_with("Saved/Landscape-");
         if (highQuality && allowSupersampling && !portraitColor.tex) {
@@ -266,7 +289,7 @@ struct Renderer {
                 allowSupersampling = false;
             }
         }
-        bool supersample = highQuality && allowSupersampling;
+        bool supersample = highQuality && allowSupersampling && tile < 0;
         auto &zBuffer = supersample ? portraitDepth : depth;
         auto &colorBuffer = supersample ? portraitColor : hdr;
         auto &f = frames[index++ % 3];
@@ -276,6 +299,18 @@ struct Renderer {
         f.cb.unmap();
         auto *stream = (Instance *)f.instances.map();
         UINT n = 0;
+        bool highlands = scene.transit.w < -10;
+        if (highlands) {
+            stream[n++] = Instance(S(1),{1,1,1},1);
+            if (f.terrainVersion != meshes.landVersion) {
+                size_t bytes = meshes.land.size() * sizeof(Vertex);
+                if (!f.terrain.buf || f.terrain.buf->GetDesc().Size < bytes)
+                    f.terrain.init(r, max<size_t>(bytes, 24 * 1024 * 1024));
+                memcpy(f.terrain.map(), meshes.land.data(), bytes);
+                f.terrain.unmap();
+                f.terrainVersion = meshes.landVersion;
+            }
+        }
         for (auto &[key, b] : meshes.batches) {
             if (b.items.empty())
                 continue;
@@ -305,6 +340,12 @@ struct Renderer {
         };
         auto draw = [&](Pipeline &pass) {
             cl->SetPipelineState(pass.Get());
+            if (highlands && &pass != &fx) {
+                auto surface = f.terrain.view(sizeof(Vertex));
+                cl->IASetVertexBuffers(0, 1, &surface);
+                cl->DrawInstanced(UINT(meshes.land.size()), 1, 0, 0);
+                cl->IASetVertexBuffers(0, 1, vb);
+            }
             for (auto &[name, b] : meshes.batches) {
                 if (b.items.empty() || name.starts_with("fx") != (&pass == &fx))
                     continue;
@@ -342,7 +383,7 @@ struct Renderer {
         cl->SetGraphicsRootDescriptorTable(3, {wet ? shelter.srv.GpuHandle : sunMap.srv.GpuHandle});
         // The water plane is at world Y = 0. Only draw the outdoor instances that
         // existed at the end of the landscape pass, before dynamic actors and FX.
-        if (!meshes.batches.at("river").items.empty()) {
+        if (!meshes.batches.at("river").items.empty() || !meshes.batches.at("vaultWater").items.empty()) {
             ++reflectedFrames;
             viewport((w + 1) / 2, (h + 1) / 2);
             auto waterView = reflection.cpu();
@@ -353,8 +394,8 @@ struct Renderer {
             cl->DrawInstanced(3, 1, 0, 0);
             cl->SetPipelineState(reflectedScene.Get());
             for (auto &[key, b] : meshes.batches) {
-                if (!b.scenery || key == "river" || key.starts_with("fx") || key.starts_with("grass") ||
-                    key == "wheat")
+                if (!b.scenery || key == "river" || key == "vaultWater" || key.starts_with("fx") ||
+                    key.starts_with("grass") || key == "wheat")
                     continue;
                 cl->DrawInstanced(b.count, b.scenery, b.start, b.offset);
             }
@@ -377,8 +418,20 @@ struct Renderer {
         cmd.TransitionTexture(*sunMap.tex, State::ShaderResource, State::DepthWrite);
         cmd.TransitionTexture(*zBuffer.tex, State::DepthWrite, State::ShaderResource);
         cmd.TransitionTexture(*colorBuffer.tex, State::RenderTarget, State::ShaderResource);
-        viewport(w, h);
-        target = output.cpu();
+        // Reuse the scene passes and resolve to a small shader-readable texture before drawing any UI.
+        // The renderer owns these eight descriptors for its lifetime, even when the window is resized.
+        if (tile >= 0) {
+            auto &surface = strips.at(tile);
+            if (!surface.tex)
+                surface.init(r, 320, 180, false, false, true);
+            else
+                cmd.TransitionTexture(*surface.tex, State::ShaderResource, State::RenderTarget);
+            viewport(320, 180);
+            target = surface.cpu();
+        } else {
+            viewport(w, h);
+            target = output.cpu();
+        }
         cl->OMSetRenderTargets(1, &target, false, nullptr);
         cl->SetGraphicsRootDescriptorTable(2, {colorBuffer.srv.GpuHandle});
         cl->SetGraphicsRootDescriptorTable(3, {zBuffer.srv.GpuHandle});
@@ -386,6 +439,11 @@ struct Renderer {
         cl->DrawInstanced(3, 1, 0, 0);
         cmd.TransitionTexture(*colorBuffer.tex, State::ShaderResource, State::RenderTarget);
         cmd.TransitionTexture(*zBuffer.tex, State::ShaderResource, State::DepthWrite);
+        if (tile >= 0) {
+            cmd.TransitionTexture(*strips[tile].tex, State::RenderTarget, State::ShaderResource);
+            check(cmd.Close() && r.ExecuteGraphicsCommandList(cmd, true), "Reel thumbnail");
+            return;
+        }
         ImGui_ImplDX12_RenderDrawData(ImGui::GetDrawData(), cl);
         Buffer read;
         unsigned stride = (w * 4 + 255) & ~255;
@@ -408,7 +466,10 @@ struct Renderer {
                 for (unsigned y = 0; y < h; y++)
                     memcpy(filmFrame.data() + y * w * 4, bytes + y * stride, w * 4);
             } else if (capture.ends_with(".png")) {
-                photoSaved = photograph(capture, w, h, stride, bytes);
+                if (!crop.w || !crop.h)
+                    crop = {0,0,w,h};
+                check(crop.w<=w && crop.h<=h && crop.x<=w-crop.w && crop.y<=h-crop.h, "Photo rectangle");
+                photoSaved = photograph(capture, crop.w, crop.h, stride, bytes + crop.y * stride + crop.x * 4);
             } else {
                 ofstream file(capture, ios::binary | (capture.ends_with("Reel.ppm") ? ios::app : ios::trunc));
                 file << "P6\n" << w << " " << h << "\n255\n";

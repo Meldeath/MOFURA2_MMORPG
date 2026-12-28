@@ -249,6 +249,22 @@ struct Director {
     fs::path path;
     HANDLE worker = nullptr;
     string job;
+    float pollDelay = 0;
+    int progress = 0;
+    void pollFilm(float dt) {
+        if (!worker || (pollDelay -= dt) > 0)
+            return;
+        pollDelay = .5f;
+        string base = testExport ? "Saved/Validation/Films/" : "Saved/Films/";
+        ifstream report(base + job + ".log");
+        string row;
+        while (getline(report, row)) {
+            int done = 0, total = 0;
+            if (sscanf_s(row.c_str(), "%d / %d", &done, &total) == 2 && done >= 0 && total > done &&
+                total < 1000000)
+                progress = max(progress, 100 * done / total);
+        }
+    }
     ~Director() {
         if (worker)
             CloseHandle(worker);

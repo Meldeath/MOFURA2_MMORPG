@@ -1,5 +1,6 @@
 #pragma once
 #include "Basin.h"
+#include "Belfry.h"
 #include "Airship.h"
 
 float river(float z) {
@@ -614,9 +615,27 @@ struct Valley {
             quad(dir(a) * .94f, dir(a), dir(b), dir(b) * .94f, {0, 1, 0}, {1, 1, 1}, 0);
         }
         m.add("fxring", v);
+        for (int j = 0; j < 2; ++j) {
+            float inside = j ? 4.8f : .002f, outside = j ? 12.6f : 1.f;
+            for (int i = 0; i < 96; ++i) {
+                V a = dir(i * tau / 96), b = dir((i + 1) * tau / 96);
+                quad(a * inside, a * outside, b * outside, b * inside, {0, 1, 0}, {1, 1, 1}, 0);
+            }
+            m.add(j ? "fxSanHalo" : "fxSanDisc", v);
+        }
+        float opening = acosf(frost::Chimes::slope);
+        for (int i = 0; i < 44; ++i) {
+            V a = dir(opening * (i / 22.f - 1)), b = dir(opening * ((i + 1) / 22.f - 1));
+            quad(a * 1.05f, a * 12.6f, b * 12.6f, b * 1.05f, {0, 1, 0}, {1, 1, 1}, 0);
+        }
+        m.add("fxIceBlade", v);
         // Camera-facing translucent particles use the local corners for a soft radial falloff.
         quad({-1, -1, 0}, {-1, 1, 0}, {1, 1, 0}, {1, -1, 0}, {0, 0, 1}, {1, 1, 1}, 15);
         m.add("fxmist", v);
+        quad({-1, 0, -1}, {-1, 0, 1}, {1, 0, 1}, {1, 0, -1}, {0, 1, 0}, {1, 1, 1}, 40);
+        m.add("fxWash", v);
+        quad({-21, 0, -41}, {-21, 0, 42}, {21, 0, 42}, {21, 0, -41}, {0, 1, 0}, {.92f, 0, 0}, 8);
+        m.add("vaultWater", v);
         m.batches["fxball"] = m.batches.at("spark");
         m.batches["fxbar"] = m.batches.at("dye");
     }
@@ -646,7 +665,7 @@ struct Valley {
                    j % 3 ? rgb(0xffac27) : rgb(0xf66a14));
         }
     }
-    void submit(Meshes &m, const Scene &scene, float t) {
+    void submit(Meshes &m, const Scene &scene, float t, const aerie::Flight *control = nullptr, float rotor = 0) {
         V eye = scene.pos();
         for (string key : {"mountains", "land", "falls"})
             m.draw(key, S(1));
@@ -770,7 +789,7 @@ struct Valley {
                            (.008f + .039f * scene.sun.w) * (1 - f));
                 m.draw("fxball", S(.033f * (1 - f)) * T(p), rgb(0xb7e8ff), (.19f + .55f * scene.sun.w) * (1 - f));
             }
-        aerie::draw(m, scene, t);
+        aerie::draw(m, scene, t, control, rotor);
         for (V lamp : lamps) {
             if (dist(lamp, eye) > 46)
                 continue;
