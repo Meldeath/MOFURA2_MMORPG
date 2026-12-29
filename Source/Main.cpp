@@ -10,7 +10,6 @@
 #include "HarborCheck.h"
 #include "SanctumCheck.h"
 #include "BelfryCheck.h"
-#include "HighlandCheck.h"
 #include "SongTour.h"
 #include "Showcase.h"
 #include "Movie.h"
@@ -30,7 +29,7 @@ LRESULT CALLBACK process(HWND wnd, UINT message, WPARAM a, LPARAM b) {
     return DefWindowProcW(wnd, message, a, b);
 }
 bool key(ImGuiKey k) {
-    return ImGui::IsKeyPressed(k, false);
+    return !star::StarfallProfiler::shortcut(k) && ImGui::IsKeyPressed(k, false);
 }
 bool held(ImGuiKey k) {
     return ImGui::IsKeyDown(k);
@@ -807,6 +806,34 @@ void updateStorm(Interface &ui, float dt) {
 }
 #include "HighlandInput.inl"
 void update(Interface &ui, float dt) {
+    if (ui.view.fitting) {
+        auto &v = ui.view;
+        auto &io = ImGui::GetIO();
+        v.displayTime += dt;
+        v.displayTurn += (held(ImGuiKey_RightArrow) - held(ImGuiKey_LeftArrow)) * dt * 1.84f;
+        if (ImGui::IsMouseDragging(0) || ImGui::IsMouseDragging(1))
+            v.displayTurn += io.MouseDelta.x * .009f;
+        v.displayDistance = clamp(v.displayDistance - io.MouseWheel * .19f, .61f, 5.2f);
+        if (key(ImGuiKey_R))
+            v.inspectPlayer();
+        if (key(ImGuiKey_Escape) || key(ImGuiKey_H) || key(ImGuiKey_Y)) {
+            v.fitting = false;
+            if (key(ImGuiKey_H))
+                ui.practice(true);
+        }
+        return;
+    }
+    if (!ui.scenery.active && !ui.view.dressing && !ui.replace && !ImGui::GetIO().WantTextInput &&
+        key(ImGuiKey_Y)) {
+        if (ImGui::GetIO().KeyCtrl) {
+            ui.view.yangyang = !ui.view.yangyang;
+            return;
+        }
+        if (ui.mode == Mode::Create && !ui.g.trek.active && !ui.g.raid.active) {
+            ui.view.inspectPlayer();
+            return;
+        }
+    }
     if (ui.g.trek.active) {
         rangeInput(ui, dt);
         return;
@@ -1525,6 +1552,8 @@ void update(Interface &ui, float dt) {
         ui.hidden = false;
     }
 }
+#include "HighlandCheck.h"
+#include "ZephyrCheck.h"
 void sample(Interface &ui, int i, string &path) {
     auto &g = ui.g;
     ui.mode = i < 2 ? Mode::Create : Mode::Game;
@@ -1878,12 +1907,14 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, wchar_t *cmd, int) {
     bool raidCheck = wcsstr(cmd, L"--storm-check") != nullptr;
     bool bayCheck = wcsstr(cmd, L"--bay-check") != nullptr;
     bool convoyCheck = wcsstr(cmd, L"--convoy-check") != nullptr;
+    bool modelCheck = wcsstr(cmd, L"--yang-check") != nullptr;
     bool rangeCheck = wcsstr(cmd, L"--highlands-check") != nullptr;
     bool belfryCheck = wcsstr(cmd, L"--belfry-check") != nullptr;
     bool sanctumCheck = wcsstr(cmd, L"--sanctum-check") != nullptr;
     bool harborCheck = wcsstr(cmd, L"--beacon-check") != nullptr;
     bool anglingCheck = wcsstr(cmd, L"--angling-check") != nullptr;
-    bool test = reel || soak || validate || prints || raidCheck || bayCheck || convoyCheck || anglingCheck || harborCheck || sanctumCheck || belfryCheck || rangeCheck;
+    bool test = reel || soak || validate || prints || raidCheck || bayCheck || convoyCheck || anglingCheck ||
+                harborCheck || sanctumCheck || belfryCheck || rangeCheck || modelCheck;
     try {
         wchar_t file[MAX_PATH];
         GetModuleFileNameW(nullptr, file, MAX_PATH);
@@ -1891,6 +1922,14 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, wchar_t *cmd, int) {
         if (job && (fs::exists(base + ".mp4") || fs::exists(base + ".part.mp4")))
             return 2;
         fs::create_directories("Saved/Validation");
+        // Configure before choosing the window size. Keep benchmark state separate from player saves.
+        auto renderer = make_unique<star::Renderer>();
+        auto &profiler = renderer->profiler;
+        profiler.configure(test);
+        const bool benchmark = profiler.benchmark;
+        if (benchmark && test)
+            return 2;
+        test = test || benchmark;
         ofstream rainTrack;
         if (weatherReel)
             rainTrack.open("Saved/Validation/WeatherLevels.txt");
@@ -1904,29 +1943,32 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, wchar_t *cmd, int) {
                      : combat      ? "Saved/Validation/CombatReel.ppm"
                                    : "Saved/Validation/Reel.ppm",
                      ios::binary | ios::trunc);
-        ofstream report(rangeCheck ? "Saved/Validation/Highlands.log" : belfryCheck ? "Saved/Validation/Belfry.log"
+        ofstream report(benchmark      ? "Saved/Validation/Profiling/Benchmark.log"
+                        : modelCheck     ? "Saved/Validation/Yangyang.log"
+                        : rangeCheck   ? "Saved/Validation/Highlands.log"
+                        : belfryCheck  ? "Saved/Validation/Belfry.log"
                         : sanctumCheck ? "Saved/Validation/Sanctum.log"
-                        : harborCheck ? "Saved/Validation/BeaconIsles.log"
+                        : harborCheck  ? "Saved/Validation/BeaconIsles.log"
                         : anglingCheck ? "Saved/Validation/Angling.log"
-                        : convoyCheck   ? "Saved/Validation/Convoy.log"
-                        : bayCheck      ? "Saved/Validation/Moonbay.log"
-                        : raidCheck   ? "Saved/Validation/Storm.log"
-                        : prints      ? "Saved/Validation/Studio.log"
-                        : filming     ? base + ".log"
-                        : winterReel  ? "Saved/Validation/winter.log"
-                        : winterSoak  ? "Saved/Validation/winter-soak.log"
-                        : gardenReel  ? "Saved/Validation/garden.log"
-                        : gardenSoak  ? "Saved/Validation/garden-soak.log"
-                        : weatherReel ? "Saved/Validation/weather.log"
-                        : scenerySoak ? "Saved/Validation/scenery-soak.log"
-                        : soak        ? "Saved/Validation/soak.log"
-                        : scenery     ? "Saved/Validation/scenery.log"
-                        : portraits   ? "Saved/Validation/portraits.log"
-                        : song        ? "Saved/Validation/song.log"
-                        : combat      ? "Saved/Validation/combat.log"
-                        : reel        ? "Saved/Validation/reel.log"
-                        : test        ? "Saved/Validation/test.log"
-                                      : "Saved/runtime.log");
+                        : convoyCheck  ? "Saved/Validation/Convoy.log"
+                        : bayCheck     ? "Saved/Validation/Moonbay.log"
+                        : raidCheck    ? "Saved/Validation/Storm.log"
+                        : prints       ? "Saved/Validation/Studio.log"
+                        : filming      ? base + ".log"
+                        : winterReel   ? "Saved/Validation/winter.log"
+                        : winterSoak   ? "Saved/Validation/winter-soak.log"
+                        : gardenReel   ? "Saved/Validation/garden.log"
+                        : gardenSoak   ? "Saved/Validation/garden-soak.log"
+                        : weatherReel  ? "Saved/Validation/weather.log"
+                        : scenerySoak  ? "Saved/Validation/scenery-soak.log"
+                        : soak         ? "Saved/Validation/soak.log"
+                        : scenery      ? "Saved/Validation/scenery.log"
+                        : portraits    ? "Saved/Validation/portraits.log"
+                        : song         ? "Saved/Validation/song.log"
+                        : combat       ? "Saved/Validation/combat.log"
+                        : reel         ? "Saved/Validation/reel.log"
+                        : test         ? "Saved/Validation/test.log"
+                                       : "Saved/runtime.log");
         SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
         WNDCLASSW wc{};
         wc.hInstance = instance;
@@ -1936,6 +1978,10 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, wchar_t *cmd, int) {
         check(RegisterClassW(&wc) != 0, "Window class");
         unsigned w = prints ? 3840 : test ? 1600 : min(1680, GetSystemMetrics(SM_CXSCREEN) - 88),
                  h = prints ? 2160 : test ? 900 : min(int(w * 9 / 16), GetSystemMetrics(SM_CYSCREEN) - 127);
+        if (benchmark) {
+            w = profiler.width;
+            h = profiler.height;
+        }
         RECT rect{0, 0, LONG(w), LONG(h)};
         AdjustWindowRect(&rect, WS_OVERLAPPEDWINDOW, false);
         HWND wnd = CreateWindowW(wc.lpszClassName, L"STARFALL   |   바람의 서약     ·     Mofura2",
@@ -1948,6 +1994,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, wchar_t *cmd, int) {
             g.testing = test;
             meshes.load();
             g.world.shape(meshes);
+            upland::buildPlumes(meshes);
             Weather::build(meshes);
             g.garden.build(meshes, g.world);
             g.init();
@@ -1993,7 +2040,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, wchar_t *cmd, int) {
                                    : song        ? "Saved/Validation/SongScore.txt"
                                    : combat      ? "Saved/Validation/CombatScore.txt"
                                                  : "Saved/Validation/Score.txt");
-            star::Renderer r;
+            auto &r = *renderer;
             auto setupStart = chrono::steady_clock::now();
             r.init(wnd, w, h, meshes);
             report << "D3D12 setup "
@@ -2065,7 +2112,21 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, wchar_t *cmd, int) {
             } else if (!test)
                 cut.load("Saved/StarReel.json");
             bool startReel = !test && wcsstr(cmd, L"--star-reel");
-            if (prints || startReel || (!test && wcsstr(cmd, L"--star-studio"))) {
+            if (benchmark) {
+                ui.mode = Mode::Game;
+                ui.reviewing = ui.replace = false;
+                if (profiler.route == "belfry")
+                    g.enterSanctum(true, false, false, true);
+                else if (profiler.route == "east-watch")
+                    g.openEastWatch({}, false);
+                else {
+                    g.openRange({});
+                    if (profiler.route == "capital")
+                        g.approachCapital();
+                    else if (!upland::plate(g.hero.p))
+                        g.changePlate(false);
+                }
+            } else if (prints || startReel || (!test && wcsstr(cmd, L"--star-studio"))) {
                 if (prints)
                     fs::create_directories("Saved/Validation/Prints");
                 ui.scenery.openAtlas(prints ? "" : "Saved/StarAtlas.json");
@@ -2076,6 +2137,14 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, wchar_t *cmd, int) {
                         cut.example();
                     cut.enter(ui.scenery.studio);
                 }
+            } else if (!test && wcsstr(cmd, L"--east-watch")) {
+                const fs::path record = "Saved/EastWatch.json";
+                g.openEastWatch(record, fs::exists(record));
+                ui.reviewing = ui.replace = false;
+                ui.mode = Mode::Game;
+                SetWindowTextW(wnd, L"STARFALL   |   동쪽 초소  ·  별도 여정");
+            } else if (!test && wcsstr(cmd, L"--yangyang")) {
+                view.inspectPlayer();
             } else if (!test && wcsstr(cmd, L"--flotilla")) {
                 g.openRange("Saved/Highlands.json");
                 g.goFleet();
@@ -2089,6 +2158,14 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, wchar_t *cmd, int) {
                 g.openRange("Saved/Highlands.json");
                 if (!upland::plate(g.hero.p))
                     g.changePlate(false);
+            } else if (!test && wcsstr(cmd, L"--capital")) {
+                g.openRange("Saved/Highlands.json");
+                g.approachCapital();
+            } else if (!test && wcsstr(cmd, L"--moonlight")) {
+                g.openRange("Saved/Highlands.json");
+                g.trek.sky.set(2);
+                g.pitch = .036f;
+                g.zoom = 5.65f;
             } else if (!test && wcsstr(cmd, L"--highlands")) {
                 g.openRange("Saved/Highlands.json");
             } else if (!test && wcsstr(cmd, L"--belfry")) {
@@ -2242,16 +2319,23 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, wchar_t *cmd, int) {
                 }
                 GetClientRect(wnd, &rect);
                 if (!test && (IsIconic(wnd) || rect.right < 2 || rect.bottom < 2)) {
+                    profiler.Stats.Discontinuity();
                     Sleep(40);
                     continue;
                 }
-                if (reelJob)
+                // Scripted game checks use 1600 x 900 mouse coordinates. Windows can clamp
+                // even a hidden window to the size of a remote or headless desktop.
+                const bool fixedViewport = test && !soak && !reel && !prints;
+                if (fixedViewport)
+                    r.resize(w, h);
+                else if (reelJob)
                     r.resize(movie.width, movie.renderHeight);
                 else if (prints)
                     r.resize(i < atlas::count ? w : h, i < atlas::count ? h : w);
                 else
                     r.resize(rect.right, rect.bottom);
                 auto now = chrono::steady_clock::now();
+                const auto beforeLimit = now;
                 if ((!test || soak) && i > 0 && now - then < chrono::milliseconds(8)) {
                     this_thread::sleep_until(then + chrono::milliseconds(8));
                     now = chrono::steady_clock::now();
@@ -2260,7 +2344,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, wchar_t *cmd, int) {
                 then = now;
                 ImGui_ImplDX12_NewFrame();
                 ImGui_ImplWin32_NewFrame();
-                if (reelJob)
+                if (reelJob || fixedViewport)
                     ImGui::GetIO().DisplaySize = {float(r.w), float(r.h)};
                 // Exercise the input layer in the hidden test window without desktop input.
                 if (validate && i >= 68) {
@@ -2941,10 +3025,45 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, wchar_t *cmd, int) {
                         view.mood = k % 4;
                     }
                 }
+                if (modelCheck && i >= 20) {
+                    auto &io = ImGui::GetIO();
+                    if (i == 20 || i == 21)
+                        io.AddKeyEvent(ImGuiKey_Y, i == 20);
+                    if (i == 22 || i == 23)
+                        io.AddKeyEvent(ImGuiKey_H, i == 22);
+                    if (i == 24 || i == 26) {
+                        io.AddKeyEvent(ImGuiMod_Ctrl, true);
+                        io.AddKeyEvent(ImGuiKey_Y, true);
+                    }
+                    if (i == 25 || i == 27) {
+                        io.AddKeyEvent(ImGuiKey_Y, false);
+                        io.AddKeyEvent(ImGuiMod_Ctrl, false);
+                    }
+                }
                 if(rangeCheck)highlandsKeys(i);
                 ImGui::NewFrame();
+                using Timing = star::FrameHistory;
+                profiler.start(r.r, uint64_t(i) + 1, r.w, r.h, Timing::Ms(beforeLimit, now));
+                const auto tickStart = Timing::Clock::now();
                 string capture;
-                if (filming) {
+                if (benchmark) {
+                    // Fixed simulation steps keep the route identical across faster and slower builds.
+                    constexpr float step = 1.f / 60;
+                    if (g.trek.active) {
+                        upland::Input movement;
+                        movement.up = 1;
+                        movement.run = true;
+                        movement.turn = .002f * cosf(i * .026f);
+                        g.rangeTick(step, movement);
+                    } else if (g.raid.active)
+                        g.tick(step, belfryPilot(g));
+                    else {
+                        Controls movement;
+                        movement.forward = true;
+                        g.tick(step, movement);
+                    }
+                    capture = profiler.screenshot(i);
+                } else if (filming) {
                     if (reelJob) {
                         cut.sample(ui.scenery.studio, i, i > 0, [&](auto name, float volume, float rate) {
                             movie.cue(g.sound, i, name, volume, rate);
@@ -3072,8 +3191,16 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, wchar_t *cmd, int) {
                     s.print(i % atlas::count, i >= atlas::count);
                     capture = format("Saved/Validation/Prints/{:02}-{}.png", s.chapter + 1,
                                      s.crop ? "Vertical" : "Landscape");
+                } else if (modelCheck) {
+                    playerCheck(ui, i, report);
+                    capture = format("Saved/Validation/yangyang-{}.ppm", i);
                 } else if (rangeCheck) {
-                    if (i<21)rangeFrame(ui,i);
+                    if (i >= 208)
+                        capitalFrame(ui, i);
+                    else if (i >= 178)
+                        skyFrame(ui, i, report);
+                    else if (i < 21)
+                        rangeFrame(ui, i);
                     else if(i>=60&&i<80)redmoonFrame(ui,i);
                     else if(i>=90&&i<100)heartFrame(ui,i);
                     else if(i>=148&&i<162)fleetFrame(ui,i);
@@ -3420,6 +3547,8 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, wchar_t *cmd, int) {
                                  i == 1771 || i == 1775 || i == 1787))
                     capture = format("Saved/Validation/belfry-input-{}.ppm", i);
                 auto &studio = ui.scenery.studio;
+                const auto sceneStart = Timing::Clock::now();
+                profiler.elapsed(Timing::Tick, tickStart, sceneStart);
                 // Resolve at most one missing card per frame. Keep previews out of the audio and save paths.
                 if (studio.active && cut.opened && !cut.playing) {
                     for (int j = 0; j < int(cut.shots.size()); ++j) {
@@ -3437,7 +3566,9 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, wchar_t *cmd, int) {
                 }
                 if (studio.active && studio.shutter && !prints)
                     capture = studio.outputName(test);
-                if (g.trek.active)
+                if (view.fitting)
+                    view.displayPlayer(float(r.w), float(r.h));
+                else if (g.trek.active)
                     view.rangeView(float(r.w),float(r.h));
                 else if (ui.scenery.active)
                     ui.scenery.render(g, meshes, view.scene, float(r.w), float(r.h), !test);
@@ -3448,7 +3579,8 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, wchar_t *cmd, int) {
                         g.garden.submit(view.scene, meshes, g.hero.mirrors, g.lunarMotion,
                                         g.hero.gardenGuide);
                 }
-                if (!g.trek.active && !ui.scenery.active && ui.mode != Mode::Create && !g.raid.active) {
+                if (!view.fitting && !g.trek.active && !ui.scenery.active && ui.mode != Mode::Create &&
+                    !g.raid.active) {
                     ui.weather.submit(view.scene, meshes, true);
                     g.trailSnow.apply(view.scene);
                 }
@@ -3486,8 +3618,13 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, wchar_t *cmd, int) {
                         if (name != "wishlight" && !name.starts_with("fx"))
                             check(b.items.size() == b.scenery, format("Unexpected object {}", name));
                 }
+                const auto uiStart = Timing::Clock::now();
+                profiler.elapsed(Timing::Scene, sceneStart, uiStart);
                 ui.draw();
+                if (capture.empty() || benchmark || test)
+                    profiler.draw();
                 ImGui::Render();
+                profiler.elapsed(Timing::Ui, uiStart);
                 if (i > 57)
                     cpu += chrono::duration<double>(chrono::steady_clock::now() - now).count();
                 if (riverFilm)
@@ -3495,6 +3632,10 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, wchar_t *cmd, int) {
                 if (helmFilm)
                     ui.scenery.tape.capture(ui.scenery.pilot, ui.scenery.director.current, true);
                 r.render(view.scene, meshes, capture, studio.bounds(r.w, r.h));
+                if (profiler.finished(i)) {
+                    check(capture.empty() || r.photoSaved, "Benchmark screenshot");
+                    break;
+                }
                 if (filming) {
                     const auto &subject = studio.active ? studio.subject : ui.scenery.skiff;
                     movie.write(i, r.filmFrame, ui.scenery.director.current, g.sound,
@@ -3528,6 +3669,41 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, wchar_t *cmd, int) {
                         ui.portraitNoticeUntil = view.studioTime + 2.4f;
                     } else if (!test)
                         g.say(r.photoSaved ? "사진을 Saved 폴더에 저장했습니다" : "사진 저장 실패");
+                }
+                if (modelCheck) {
+                    check(meshes.posed.active == (i != 24 && i != 25 && !(i >= 84 && i < 94)),
+                          "Unexpected player submission");
+                    if (i >= 84 && i < 94)
+                        check(any_of(meshes.cast.begin(), meshes.cast.end(),
+                                     [&](auto &s) { return s.speaking && s.id == g.speakerLook().model; }),
+                              "Missing dialogue rig");
+                    if (i == 94 || i == 95 || i == 96 || i == 97 || i == 104)
+                        for (int k = 0; k < 3; k++)
+                            check(any_of(meshes.cast.begin(), meshes.cast.end(),
+                                         [&](auto &s) { return s.id == k && s.mounted == (i == 97); }),
+                                  "Missing companion rig");
+                    if (i >= 98 && i <= 103) {
+                        for (int j = 0; j < 4; j++) {
+                            int id = 3 + ((i - 98) * 4 + j) % 22;
+                            check(any_of(meshes.cast.begin(), meshes.cast.end(),
+                                         [&](auto &s) { return s.id == id; }),
+                                  "NPC roster coverage");
+                        }
+                    }
+                    if (i == 106) {
+                        check(any_of(meshes.cast.begin(), meshes.cast.end(),
+                                     [](auto &s) { return s.id < 3 && s.attack > 0; }),
+                              "No active party attack");
+                        report << "PASS · All 22 resident rigs and live combat near the seal" << endl;
+                        report << "PASS · Ten talking portraits and the three recruits on foot, running, "
+                                  "fighting and mounted"
+                               << endl;
+                        report << "PASS · Fifty-six castle, bridge, quay, watch, seal and terrain views"
+                               << endl;
+                        report << "PASS · Ctrl+Y switches both ways in practice" << endl;
+                        report << "PASS · 28 views from character inspection through boss combat" << endl;
+                        break;
+                    }
                 }
                 if(rangeCheck && i+1==rangeScreens){
                     report<<"PASS · "<<rangeScreens<<" continental views, "<<meshes.land.size()<<" active terrain vertices"<<endl;
@@ -4657,14 +4833,17 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, wchar_t *cmd, int) {
                            << endl;
                 }
             }
-            ui.scenery.route.saveCurrent(ui.scenery.skiff);
+            if (!benchmark)
+                ui.scenery.route.saveCurrent(ui.scenery.skiff);
             if (g.trek.active && !test)
                 g.leaveRange();
             if (g.raid.active && !test)
                 ui.closeSanctum();
-            if (ui.mode != Mode::Create)
+            if (!benchmark && ui.mode != Mode::Create)
                 g.save();
+            check(profiler.finish(r.r, report), "Frame profile export");
         }
+        renderer.reset();
         DestroyWindow(wnd);
         return 0;
     } catch (const exception &e) {

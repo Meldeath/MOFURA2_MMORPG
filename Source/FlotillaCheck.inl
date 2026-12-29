@@ -169,11 +169,11 @@ inline void fleetFrame(Interface &ui, int frame) {
         advance([&] { return s.stage == 1 && s.sailed > 1040; });
     if (frame == 153) {
         advance([&] { return s.stage == 1 && s.enemies(); });
-        r.light = 1;
+        r.sky.set(1);
     }
     if (frame == 154) {
         advance([&] { return s.stage == 2 && s.enemies(); });
-        r.light = 0;
+        r.sky.set(0);
     }
     if (frame == 155) {
         advance([&] { return s.stage == 3 && s.enemies(); });

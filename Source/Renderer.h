@@ -1,6 +1,7 @@
 #pragma once
 #include "Common.h"
 #include "Photograph.h"
+#include "StarfallProfiler.h"
 #include <dxgi1_6.h>
 namespace star {
 namespace baked {
@@ -54,7 +55,13 @@ struct Buffer {
         return {res()->GetGPUVirtualAddress(), UINT(buf->GetDesc().Size), stride};
     }
 };
+#include "ZephyrRig.h"
+#include "ZephyrGPU.inl"
+#include "VistaGPU.inl"
+#include "CastGPU.inl"
 struct Frame {
+    uint64_t lastFence = 0;
+    Buffer pose;
     unique_ptr<RHICommandList> cmd;
     Buffer instances, cb, terrain;
     unsigned terrainVersion = 0;
@@ -62,6 +69,7 @@ struct Frame {
 struct Renderer {
     D3D12RHI r;
     D3D12SwapChainPresenter presenter{r};
+    StarfallProfiler profiler;
     ComPtr<ID3D12RootSignature> signature;
     using Pipeline = ComPtr<ID3D12PipelineState>;
     Pipeline opaque, fx, sky, finish, shadow, rainShadow, reflectedScene, reflectedSky;
@@ -72,6 +80,11 @@ struct Renderer {
     Surface depth, hdr, output, sunMap, portraitDepth, portraitColor;
     bool allowSupersampling = true;
     Buffer geo;
+    ZephyrGPU player;
+    CastGPU cast;
+    VistaGPU vista, grove;
+    Pipeline foliage, crownShadow, crownRain;
+    Pipeline toon, outline, skinShadow;
     Frame frames[3];
     unsigned w = 0, h = 0, index = 0;
     vector<BYTE> filmFrame;
@@ -80,6 +93,14 @@ struct Renderer {
     ~Renderer() {
         if (r.IsInitialized())
             r.WaitForGraphicsQueue();
+        if (cast.fabric.gpu.ptr)
+            r.ReleaseShaderVisibleDescriptor(cast.fabric.cpu, cast.fabric.gpu);
+        if (grove.gpu.ptr)
+            r.ReleaseShaderVisibleDescriptor(grove.cpu, grove.gpu);
+        if (vista.gpu.ptr)
+            r.ReleaseShaderVisibleDescriptor(vista.cpu, vista.gpu);
+        if (player.gpu.ptr)
+            r.ReleaseShaderVisibleDescriptor(player.cpu, player.gpu);
         for (auto &surface : strips)
             if (surface.tex)
                 surface.release(r);
@@ -90,16 +111,17 @@ struct Renderer {
         }
     }
     void pipelines() {
-        D3D12_ROOT_PARAMETER params[4]{};
+        D3D12_ROOT_PARAMETER params[8]{};
         params[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_CBV;
-        D3D12_DESCRIPTOR_RANGE ranges[3]{};
-        for (int j = 0; j < 3; j++) {
+        D3D12_DESCRIPTOR_RANGE ranges[6]{};
+        for (int j = 0; j < 6; j++) {
+            auto &slot = params[j >= 4 ? j + 2 : j + 1];
             ranges[j] = {D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 1, UINT(j), 0, 0};
-            params[j + 1].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
-            params[j + 1].DescriptorTable = {1, ranges + j};
-            params[j + 1].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
+            slot.ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
+            slot.DescriptorTable = {1, ranges + j};
+            slot.ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
         }
-        D3D12_STATIC_SAMPLER_DESC sam[2]{};
+        D3D12_STATIC_SAMPLER_DESC sam[3]{};
         for (UINT i = 0; i < 2; i++) {
             auto &s = sam[i];
             s.Filter = i ? D3D12_FILTER_MIN_MAG_MIP_LINEAR : D3D12_FILTER_COMPARISON_MIN_MAG_LINEAR_MIP_POINT;
@@ -110,7 +132,14 @@ struct Renderer {
             s.ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
             s.MaxAnisotropy = 1;
         }
-        D3D12_ROOT_SIGNATURE_DESC desc{4, params, 2, sam,
+        sam[2] = sam[1];
+        sam[2].Filter = D3D12_FILTER_ANISOTROPIC;
+        sam[2].MaxAnisotropy = 8;
+        sam[2].AddressU = sam[2].AddressV = D3D12_TEXTURE_ADDRESS_MODE_WRAP;
+        sam[2].ShaderRegister = 2;
+        params[5].ParameterType = D3D12_ROOT_PARAMETER_TYPE_CBV;
+        params[5].Descriptor.ShaderRegister = 1;
+        D3D12_ROOT_SIGNATURE_DESC desc{8, params, 3, sam,
                                        D3D12_ROOT_SIGNATURE_FLAG_ALLOW_INPUT_ASSEMBLER_INPUT_LAYOUT};
         ComPtr<ID3DBlob> blob, errors;
         hr(D3D12SerializeRootSignature(&desc, D3D_ROOT_SIGNATURE_VERSION_1, &blob, &errors));
@@ -138,10 +167,23 @@ struct Renderer {
                 throw runtime_error(err ? (char *)err->GetBufferPointer() : "Missing Valley.hlsl");
             return b;
         };
+        ifstream file("Content/Yangyang/Player.hlsl", ios::binary);
+        string characterShader{istreambuf_iterator<char>(file), {}};
+        check(!characterShader.empty(), "Player shader missing");
+        auto skinProgram = [&](const char *entry, const char *profile) {
+            ComPtr<ID3DBlob> code, error;
+            string boneCount = to_string(ZephyrRig::paletteSize);
+            const D3D_SHADER_MACRO defines[] = {{"CAST_BONES", boneCount.c_str()}, {nullptr, nullptr}};
+            if (FAILED(D3DCompile(characterShader.data(), characterShader.size(), "Player.hlsl", defines,
+                                  nullptr, entry, profile, D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &code, &error)))
+                throw runtime_error(error ? (char *)error->GetBufferPointer() : "Character shader error");
+            return code;
+        };
         auto create = [&](Pipeline &pso, const char *vs, const char *ps, bool mesh, bool blend = false,
                           bool post = false) {
-            auto v = shader(vs, "vs_5_1");
-            auto p = ps ? shader(ps, "ps_5_1") : ComPtr<ID3DBlob>{};
+            bool skin = &pso == &toon || &pso == &outline || &pso == &skinShadow;
+            auto v = skin ? skinProgram(vs, "vs_5_1") : shader(vs, "vs_5_1");
+            auto p = ps ? (skin ? skinProgram(ps, "ps_5_1") : shader(ps, "ps_5_1")) : ComPtr<ID3DBlob>{};
             constexpr auto vec = DXGI_FORMAT_R32G32B32_FLOAT;
             constexpr auto col = DXGI_FORMAT_R8G8B8A8_UNORM;
             constexpr auto row = DXGI_FORMAT_R32G32B32A32_FLOAT;
@@ -150,6 +192,16 @@ struct Renderer {
                                                  {"COLOR", 0, col, 0, 24},        {"ROW", 0, row, 1, 0, inst, 1},
                                                  {"ROW", 1, row, 1, 16, inst, 1}, {"ROW", 2, row, 1, 32, inst, 1},
                                                  {"TINT", 0, row, 1, 48, inst, 1}};
+            D3D12_INPUT_ELEMENT_DESC playerLayout[] = {{"POSITION", 0, vec, 0, 0},
+                                                       {"NORMAL", 0, vec, 0, 12},
+                                                       {"TEXCOORD", 0, DXGI_FORMAT_R32G32_FLOAT, 0, 24},
+                                                       {"BLENDINDICES", 0, DXGI_FORMAT_R8G8B8A8_UINT, 0, 32},
+                                                       {"BLENDWEIGHT", 0, col, 0, 36},
+                                                       {"TEXCOORD", 1, DXGI_FORMAT_R32_UINT, 0, 40},
+                                                       {"TEXCOORD", 2, DXGI_FORMAT_R8G8B8A8_SNORM, 0, 44},
+                                                       {"TEXCOORD", 3, DXGI_FORMAT_R8G8B8A8_SNORM, 0, 48},
+                                                       {"TEXCOORD", 4, DXGI_FORMAT_R8G8B8A8_SNORM, 0, 52},
+                                                       {"TEXCOORD", 5, DXGI_FORMAT_R8G8B8A8_SNORM, 0, 56}};
             D3D12_GRAPHICS_PIPELINE_STATE_DESC d{};
             d.pRootSignature = signature.Get();
             d.VS = {v->GetBufferPointer(), v->GetBufferSize()};
@@ -157,13 +209,16 @@ struct Renderer {
                 d.PS = {p->GetBufferPointer(), p->GetBufferSize()};
             if (mesh)
                 d.InputLayout = {layout, 7};
+            if (skin)
+                d.InputLayout = {playerLayout, UINT(size(playerLayout))};
             d.PrimitiveTopologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
             d.SampleMask = UINT_MAX;
             d.SampleDesc.Count = 1;
             d.RasterizerState.FillMode = D3D12_FILL_MODE_SOLID;
-            d.RasterizerState.CullMode = D3D12_CULL_MODE_NONE;
+            d.RasterizerState.CullMode = &pso == &outline ? D3D12_CULL_MODE_FRONT : D3D12_CULL_MODE_NONE;
             d.RasterizerState.DepthClipEnable = true;
-            if (!p) {
+            bool depthOnly = !p || &pso == &crownShadow || &pso == &crownRain;
+            if (depthOnly) {
                 d.RasterizerState.DepthBias = 110;
                 d.RasterizerState.SlopeScaledDepthBias = 1.35f;
             }
@@ -171,8 +226,8 @@ struct Renderer {
             d.DepthStencilState.DepthWriteMask = blend ? D3D12_DEPTH_WRITE_MASK_ZERO : D3D12_DEPTH_WRITE_MASK_ALL;
             d.DepthStencilState.DepthFunc = D3D12_COMPARISON_FUNC_LESS_EQUAL;
             d.DSVFormat = post ? DXGI_FORMAT_UNKNOWN : DXGI_FORMAT_D32_FLOAT;
-            d.NumRenderTargets = p ? 1 : 0;
-            if (p)
+            d.NumRenderTargets = depthOnly ? 0 : 1;
+            if (!depthOnly)
                 d.RTVFormats[0] = post ? col : DXGI_FORMAT_R16G16B16A16_FLOAT;
             auto &b = d.BlendState.RenderTarget[0];
             // Preserve the road reflection mask in HDR alpha beneath additive effects.
@@ -186,7 +241,13 @@ struct Renderer {
             b.BlendOpAlpha = D3D12_BLEND_OP_ADD;
             hr(r.GetDevice()->CreateGraphicsPipelineState(&d, IID_PPV_ARGS(&pso)));
         };
+        create(toon, "skinned", "cloth", true);
+        create(outline, "edge", "ink", true);
+        create(skinShadow, "silhouette", nullptr, true);
         create(opaque, "sceneVS", "world", true);
+        create(foliage, "sceneVS", "grovePS", true);
+        create(crownShadow, "crownVS", "crownDepth", true);
+        create(crownRain, "shelterVS", "crownDepth", true);
         create(fx, "sceneVS", "effect", true, true);
         create(shadow, "shadowVS", nullptr, true);
         create(rainShadow, "rainVS", nullptr, true);
@@ -236,6 +297,7 @@ struct Renderer {
             check(bool(f.cmd), "Command list");
             f.instances.init(r, maxInstances * sizeof(Instance));
             f.cb.init(r, 1024);
+            f.pose.init(r, (1 + CastGPU::limit) * CastGPU::stride);
         }
         static_assert(sizeof(Scene) <= 1024);
         // Upload all static Blender geometry and terrain once.
@@ -248,6 +310,12 @@ struct Renderer {
         auto &cmd = *frames[0].cmd;
         check(cmd.Reset(), "Reset geometry upload");
         auto *cl = (ID3D12GraphicsCommandList *)cmd.GetNativeCommandList();
+        Buffer costumeUpload, vistaUpload, groveUpload;
+        grove.upload(r, cl, groveUpload, true);
+        vista.upload(r, cl, vistaUpload);
+        player.upload(r, cl, costumeUpload);
+        Buffer fabricUpload, castGeometry;
+        cast.upload(r, cl, fabricUpload, castGeometry);
         cl->CopyBufferRegion(geo.res(), 0, upload.res(), 0, n);
         check(cmd.Close() && r.ExecuteGraphicsCommandList(cmd, true), "Geometry upload");
         vector<Vertex>().swap(meshes.data);
@@ -276,7 +344,8 @@ struct Renderer {
     void render(const Scene &scene, Meshes &meshes, string capture = "", PhotoFrame crop = {}, int tile = -1) {
         // Use four scene samples per output pixel for close-ups. The bilinear HDR lookup
         // in the finish pass resolves the 2x2 footprint. Keep text and the HUD at native size.
-        bool highQuality = scene.optics.w > 0 || capture == "film" || scene.frame.z >= 2 || capture.ends_with("SceneryReel.ppm") ||
+        bool highQuality = meshes.posed.preview || scene.optics.w > 0 || capture == "film" ||
+                           scene.frame.z >= 2 || capture.ends_with("SceneryReel.ppm") ||
                            capture.ends_with("WinterReel.ppm") || capture.ends_with("GardenReel.ppm") ||
                            capture.ends_with("WeatherReel.ppm") || capture.starts_with("Saved/Landscape-");
         if (highQuality && allowSupersampling && !portraitColor.tex) {
@@ -292,9 +361,34 @@ struct Renderer {
         bool supersample = highQuality && allowSupersampling && tile < 0;
         auto &zBuffer = supersample ? portraitDepth : depth;
         auto &colorBuffer = supersample ? portraitColor : hdr;
-        auto &f = frames[index++ % 3];
+        using Timing = FrameHistory;
+        const unsigned slot = index++ % 3;
+        auto &f = frames[slot];
         auto &cmd = *f.cmd;
+        const bool profile = tile < 0 && profiler.Stats.Recording();
+        const bool pending = profile && f.lastFence > r.GetCompletedGraphicsFenceValue();
+        const auto resetStart = Timing::Clock::now();
         check(cmd.Reset(), "Frame reset");
+        auto &person = meshes.posed;
+        if (profile) {
+            profiler.elapsed(Timing::Reset, resetStart);
+            profiler.beginCommands(r, slot, cmd, pending, supersample, meshes.cast.size() + person.active);
+        }
+        const auto uploadStart = Timing::Clock::now();
+        if (person.active || !meshes.cast.empty()) {
+            check(meshes.cast.size() <= CastGPU::limit, "Cast constant buffer overflow");
+            auto *stream = static_cast<BYTE *>(f.pose.map());
+            ZephyrRig::Palette pose{};
+            if (person.active) {
+                player.rig.pose(person, pose, meshes);
+                memcpy(stream, &pose, sizeof(pose));
+            }
+            for (size_t j = 0; j < meshes.cast.size(); j++) {
+                cast.pose(meshes.cast[j], pose, meshes);
+                memcpy(stream + (j + 1) * CastGPU::stride, &pose, sizeof(pose));
+            }
+            f.pose.unmap();
+        }
         memcpy(f.cb.map(), &scene, sizeof(scene));
         f.cb.unmap();
         auto *stream = (Instance *)f.instances.map();
@@ -324,10 +418,17 @@ struct Renderer {
             n += UINT(b.items.size());
         }
         f.instances.unmap();
+        const auto recordStart = Timing::Clock::now();
+        if (profile) {
+            profiler.Stats.Current().Instances = n - unsigned(highlands);
+            profiler.elapsed(Timing::Upload, uploadStart, recordStart);
+        }
         auto *cl = (ID3D12GraphicsCommandList *)cmd.GetNativeCommandList();
         ID3D12DescriptorHeap *heaps[] = {r.GetShaderVisibleResourceHeap()};
         cl->SetDescriptorHeaps(1, heaps);
         cl->SetGraphicsRootSignature(signature.Get());
+        cl->SetGraphicsRootDescriptorTable(6, vista.gpu);
+        cl->SetGraphicsRootDescriptorTable(7, grove.gpu);
         cl->SetGraphicsRootConstantBufferView(0, f.cb.res()->GetGPUVirtualAddress());
         D3D12_VERTEX_BUFFER_VIEW vb[] = {geo.view(sizeof(Vertex)), f.instances.view(sizeof(Instance))};
         cl->IASetVertexBuffers(0, 2, vb);
@@ -338,45 +439,75 @@ struct Renderer {
             cl->RSSetViewports(1, &v);
             cl->RSSetScissorRects(1, &sc);
         };
+        auto emit = [&](UINT vertices, UINT instances, UINT first, UINT offset) {
+            cl->DrawInstanced(vertices, instances, first, offset);
+            ++profiler.Draws;
+        };
         auto draw = [&](Pipeline &pass) {
             cl->SetPipelineState(pass.Get());
             if (highlands && &pass != &fx) {
                 auto surface = f.terrain.view(sizeof(Vertex));
                 cl->IASetVertexBuffers(0, 1, &surface);
-                cl->DrawInstanced(UINT(meshes.land.size()), 1, 0, 0);
+                emit(UINT(meshes.land.size()), 1, 0, 0);
                 cl->IASetVertexBuffers(0, 1, vb);
             }
+            if (&pass == &opaque)
+                profiler.pass("Opaque world");
+            bool inGrove = false;
             for (auto &[name, b] : meshes.batches) {
                 if (b.items.empty() || name.starts_with("fx") != (&pass == &fx))
                     continue;
                 if (&pass == &shadow &&
                     (name.starts_with("grass") || name == "river" || name == "falls" || name == "mountains"))
                     continue;
-                cl->DrawInstanced(b.count, UINT(b.items.size()), b.start, b.offset);
+                // The ordered map groups all grv batches into one run.
+                if (inGrove != name.starts_with("grv")) {
+                    inGrove = !inGrove;
+                    cl->SetPipelineState(!inGrove           ? pass.Get()
+                                         : &pass == &shadow ? crownShadow.Get()
+                                                            : foliage.Get());
+                }
+                emit(b.count, UINT(b.items.size()), b.start, b.offset);
             }
         };
+        profiler.pass("Sun shadow");
         viewport(3072, 3072);
         auto d = sunMap.cpu();
         cl->OMSetRenderTargets(0, nullptr, false, &d);
         cmd.ClearDepthStencil(sunMap.target, 1);
         draw(shadow);
+        if (!meshes.cast.empty() && !person.studio) {
+            profiler.Draws += cast.draw(cl, f.pose, meshes.cast, skinShadow.Get(), scene);
+            cl->IASetVertexBuffers(0, 1, vb);
+        }
+        if (person.active && !person.studio) {
+            player.draw(cl, f.pose, person, skinShadow.Get());
+            ++profiler.Draws;
+            cl->IASetVertexBuffers(0, 1, vb);
+        }
         cmd.TransitionTexture(*sunMap.tex, State::DepthWrite, State::ShaderResource);
         cl->SetGraphicsRootDescriptorTable(1, {sunMap.srv.GpuHandle});
         // Reuse t2 during the geometry pass. An oblique orthographic
         // depth map follows the rain direction over a 64m square.
         bool wet = scene.weather.y > 0 || scene.weather.z > 0 || scene.winter.x > 0;
         if (wet) {
+            profiler.pass("Weather occlusion");
             ++shelterFrames;
             viewport(1024, 1024);
             d = shelter.cpu();
             cl->OMSetRenderTargets(0, nullptr, false, &d);
             cmd.ClearDepthStencil(shelter.target, 1);
             cl->SetPipelineState(rainShadow.Get());
+            bool inGrove = false;
             for (auto &[key, b] : meshes.batches) {
                 if (!b.scenery || key.starts_with("fx") || key.starts_with("grass") || key.starts_with("flower") ||
                     key == "wheat" || key == "river" || key == "falls" || key == "mountains")
                     continue;
-                cl->DrawInstanced(b.count, b.scenery, b.start, b.offset);
+                if (inGrove != key.starts_with("grv")) {
+                    inGrove = !inGrove;
+                    cl->SetPipelineState(inGrove ? crownRain.Get() : rainShadow.Get());
+                }
+                emit(b.count, b.scenery, b.start, b.offset);
             }
             cmd.TransitionTexture(*shelter.tex, State::DepthWrite, State::ShaderResource);
         }
@@ -384,6 +515,7 @@ struct Renderer {
         // The water plane is at world Y = 0. Only draw the outdoor instances that
         // existed at the end of the landscape pass, before dynamic actors and FX.
         if (!meshes.batches.at("river").items.empty() || !meshes.batches.at("vaultWater").items.empty()) {
+            profiler.pass("Water reflection");
             ++reflectedFrames;
             viewport((w + 1) / 2, (h + 1) / 2);
             auto waterView = reflection.cpu();
@@ -391,15 +523,16 @@ struct Renderer {
             cl->OMSetRenderTargets(1, &waterView, false, &d);
             cmd.ClearDepthStencil(reflectionDepth.target, 1);
             cl->SetPipelineState(reflectedSky.Get());
-            cl->DrawInstanced(3, 1, 0, 0);
+            emit(3, 1, 0, 0);
             cl->SetPipelineState(reflectedScene.Get());
             for (auto &[key, b] : meshes.batches) {
                 if (!b.scenery || key == "river" || key == "vaultWater" || key.starts_with("fx") ||
                     key.starts_with("grass") || key == "wheat")
                     continue;
-                cl->DrawInstanced(b.count, b.scenery, b.start, b.offset);
+                emit(b.count, b.scenery, b.start, b.offset);
             }
         }
+        profiler.pass("Sky + terrain");
         cmd.TransitionTexture(*reflection.tex, State::RenderTarget, State::ShaderResource);
         // t1 is the reflected HDR scene during shading and the main HDR scene during post.
         cl->SetGraphicsRootDescriptorTable(2, {reflection.srv.GpuHandle});
@@ -408,10 +541,32 @@ struct Renderer {
         auto target = colorBuffer.cpu();
         cl->OMSetRenderTargets(1, &target, false, &d);
         cmd.ClearDepthStencil(zBuffer.target, 1);
-        cl->SetPipelineState(sky.Get());
-        cl->DrawInstanced(3, 1, 0, 0);
-        draw(opaque);
+        if (person.studio) {
+            const float backdrop[4] = {.1255f, .1255f, .1255f, 1};
+            cl->ClearRenderTargetView(target, backdrop, 0, nullptr);
+        } else {
+            cl->SetPipelineState(sky.Get());
+            emit(3, 1, 0, 0);
+            draw(opaque);
+        }
+        profiler.pass("Characters");
+        if (!meshes.cast.empty() && !person.studio) {
+            profiler.Draws += cast.draw(cl, f.pose, meshes.cast, outline.Get(), scene, true);
+            profiler.Draws += cast.draw(cl, f.pose, meshes.cast, toon.Get(), scene);
+            cl->IASetVertexBuffers(0, 1, vb);
+        }
+        if (person.active) {
+            if (person.preview || dist(person.foot, scene.pos()) < 6.6f) {
+                player.draw(cl, f.pose, person, outline.Get());
+                ++profiler.Draws;
+            }
+            player.draw(cl, f.pose, person, toon.Get());
+            ++profiler.Draws;
+            cl->IASetVertexBuffers(0, 1, vb);
+        }
+        profiler.pass("Effects");
         draw(fx);
+        profiler.pass("Post processing");
         if (wet)
             cmd.TransitionTexture(*shelter.tex, State::ShaderResource, State::DepthWrite);
         cmd.TransitionTexture(*reflection.tex, State::ShaderResource, State::RenderTarget);
@@ -436,7 +591,7 @@ struct Renderer {
         cl->SetGraphicsRootDescriptorTable(2, {colorBuffer.srv.GpuHandle});
         cl->SetGraphicsRootDescriptorTable(3, {zBuffer.srv.GpuHandle});
         cl->SetPipelineState(finish.Get());
-        cl->DrawInstanced(3, 1, 0, 0);
+        emit(3, 1, 0, 0);
         cmd.TransitionTexture(*colorBuffer.tex, State::ShaderResource, State::RenderTarget);
         cmd.TransitionTexture(*zBuffer.tex, State::ShaderResource, State::DepthWrite);
         if (tile >= 0) {
@@ -444,7 +599,9 @@ struct Renderer {
             check(cmd.Close() && r.ExecuteGraphicsCommandList(cmd, true), "Reel thumbnail");
             return;
         }
+        profiler.pass("HUD");
         ImGui_ImplDX12_RenderDrawData(ImGui::GetDrawData(), cl);
+        profiler.resolveCommands();
         Buffer read;
         unsigned stride = (w * 4 + 255) & ~255;
         if (!capture.empty()) {
@@ -458,7 +615,14 @@ struct Renderer {
             cl->CopyTextureRegion(&dst, 0, 0, 0, &src, nullptr);
             cmd.TransitionTexture(*output.tex, State::CopySource, State::RenderTarget);
         }
+        const auto submitStart = Timing::Clock::now();
         check(cmd.Close() && r.ExecuteGraphicsCommandList(cmd, !capture.empty()), "GPU submission");
+        f.lastFence = r.GetLastGraphicsFenceValue();
+        if (profile) {
+            profiler.elapsed(Timing::Record, recordStart, submitStart);
+            profiler.elapsed(Timing::Submit, submitStart);
+            profiler.submitted(f.lastFence);
+        }
         if (!capture.empty()) {
             auto *bytes = (unsigned char *)read.map();
             if (capture == "film") {
@@ -482,7 +646,13 @@ struct Renderer {
             }
             read.unmap();
         }
+        const auto presentStart = Timing::Clock::now();
         check(presenter.PresentTexture(*output.tex), "Present");
+        if (profile) {
+            auto presented = Timing::Clock::now();
+            profiler.elapsed(Timing::Present, presentStart, presented);
+            profiler.Stats.End(presented);
+        }
         r.CollectGarbage();
     }
 };

@@ -27,6 +27,10 @@ constexpr const char *kind[] = {"하늘탑", "바람 비석", "유물 상자", "
 constexpr unsigned tint[] = {0x77ba62, 0x68ab83, 0xb7904a, 0x84c49b, 0x62b38c, 0x698f99,
                              0x89a9b9, 0x927ca5, 0xd5ae48, 0xcc7544, 0xdb9859, 0xf4bb61,
                              0xdda38c, 0xb8dbcf, 0x836074, 0x694557, 0xac5451, 0x47a387};
+// Keep the brighter cartography swatches independent of the terrain palette.
+constexpr unsigned groundTint[] = {0x558d77, 0x428682, 0xad744c, 0x639b89, 0x539076, 0x587e89,
+                                   0x80a1b8, 0x786996, 0xb39a58, 0xaa5643, 0xb77e59, 0xe19760,
+                                   0xc69187, 0xa1c2ba, 0x594b6b, 0x51384c, 0x884e5e, 0x377d73};
 constexpr unsigned leaves[] = {0x74bf58, 0x369476, 0xff5232, 0x3eb998, 0x51c676, 0x43acc3,
                                0x648a99, 0xd580ed, 0xffaf28, 0x44b7a3, 0x77c59f, 0x91b779,
                                0xff7074, 0x80e5ff, 0xe98ada, 0xff5832, 0xff873d, 0x58efc1};
@@ -62,14 +66,14 @@ struct Land {
     V colorAt(int i, int j) const {
         const auto &v = at(i, j);
         float y = v.y / 16.f;
-        V c =
-            rgb(tint[v.zone]) * (.96f + .058f * sin(i * .41f + j * .088f) + .055f * sin(j * .64f - i * .14f));
+        V c = rgb(groundTint[v.zone]) *
+              (.96f + .058f * sin(i * .41f + j * .088f) + .055f * sin(j * .64f - i * .14f));
         if (v.zone >= 9) {
-            c = mix(c, rgb(0xffdc97), v.path * .0034f);
+            c = mix(c, rgb(0xd09972), v.path * .0034f);
             c = mix(c, rgb(0xffcf99), smooth((14 - y) / 11));
             return mix(c, rgb(0x352f45), .78f * smooth((y - 730) / 451));
         }
-        c = mix(c, rgb(0xe3bc78), v.path * .00372f);
+        c = mix(c, rgb(0xb19d79), v.path * .00372f);
         c = mix(c, rgb(0xeacf93), smooth((9 - y) / 7));
         c = mix(c, rgb(0xb0acb3), smooth((y - 418) / 233));
         return mix(c, rgb(0xf2faff), smooth((y - 630) / 85));
@@ -137,6 +141,7 @@ struct Land {
                          rgb(q.y > 552 ? 0xedffff : leaves[v.zone]) * (.77f + .38f * randAt(a, b, 9))});
             }
     }
+#include "GalesLand.inl"
     // Produce roadside hamlets with a tower, a mill and smaller buildings facing the path.
     void towns() {
         auto append = [&](const char *name, V p, float size, float yaw, float radius, float ht) {
@@ -153,6 +158,9 @@ struct Land {
                 V q = home + dir(a) * distance;
                 q = ground(q.x, q.z);
                 int x = int((q.x + 4096) / 4), z = int((q.z + 4096) / 4);
+                if (i == 10 &&
+                    (dist(q, home) < 45 || (abs(q.x - home.x) < 13 && q.z < home.z && q.z > home.z - 68)))
+                    continue;
                 if (q.y < 6 || at(x, z).path > 29 || normal(x, z).y < .957f)
                     continue;
                 float s = .96f + randAt(i, j, 92) * .61f;
@@ -169,19 +177,25 @@ struct Land {
                     }
                 if (!clear)
                     continue;
-                if (j % 11 == 0)
-                    append("mill", q, s * 1.34f, a + pi, 3.54f, 13);
-                else if (j % 7 == 0)
-                    append("tower0", q, s, a + pi, 4.41f, 22);
+                if (j % 11 == 0 || j % 7 == 0)
+                    append("gSpire0", q, s * .79f, a + pi, 5.21f, 28);
                 else
-                    append(j % 3 == 0 ? "inn0" : j % 3 == 1 ? "inn1" : "inn2", q, s, a + pi, 4.15f, 10);
+                    append(j % 3 == 0   ? "gHouse0"
+                           : j % 3 == 1 ? "gHouse1"
+                                        : "gHouse2",
+                           q, s, a + pi, 4.15f, 9);
             }
         }
         // The opening crest frames the capital across the lake.
         for (float side : {-1.f, 1.f}) {
             auto q = sites[0].p + V{side * 10, 0, 32};
-            append("banner", q, 1.59f, pi, .27f, 7.f);
-            append("lamp", q + V{-side * 1.63f, 0, 0}, 1.54f, 0, .26f, 4.f);
+            append("gBanner", q, 1.29f, pi, .35f, 7.3f);
+            auto bloom = q + V{side * 6.5f, 0, 3.9f};
+            bloom = ground(bloom.x, bloom.z);
+            if (none_of(ruins.begin(), ruins.end(),
+                        [&](const Prop &v) { return dist(bloom, v.p) < v.radius + 4.1f; }))
+                append("gBloom", bloom, 1.18f, pi * side * .39f, .62f, 8.f);
+            append("gLamp", q + V{-side * 1.63f, 0, 0}, 1.38f, 0, .43f, 4.33f);
         }
         for (int z = 5; z < 2045; z += 5)
             for (int x = 6; x < 2044; x += 5) {
@@ -201,8 +215,8 @@ struct Land {
                             break;
                         }
                     if (clear)
-                        append(randAt(x, z, 68) < .74f ? "lamp" : "banner", q, 1.26f, randAt(x, z, 634) * tau,
-                               .25f, 6);
+                        append(randAt(x, z, 68) < .74f ? "gLamp" : "gBanner", q, 1.26f,
+                               randAt(x, z, 634) * tau, .43f, 7.3f);
                 }
             }
         emptyGrove.resize(1024 * 512);
@@ -214,6 +228,7 @@ struct Land {
                     emptyGrove[z * 1024 + x] = 1;
         };
         clearPad(altar, 40);
+        clearPad(sites[10].p, 47);
         for (auto base : forts)
             clearPad(base, 43);
         for (auto &v : sites)
@@ -232,7 +247,7 @@ struct Land {
             auto p = site.p;
             int j = site.region;
             if (site.type < 2) {
-                add("windTower", p, site.type ? .45f : 1.45f, j * .2f, 4, 21);
+                add("gWaystone", p, site.type ? .45f : 1.45f, j == 1 ? 0 : j * .2f, 4, 21);
                 if (!site.type) {
                     float u = j == 1 ? 14.f : 4.f + j * .68f;
                     V q = p + dir(j * .68f + 2.3f) * 135;
@@ -250,7 +265,18 @@ struct Land {
                         if (j == 1 || j == 4 || (k % 4 == 0 && j != 0)) {
                             if (j == 1)
                                 s *= 1.72f;
-                            add("windSpire", loc, s, a, 4.86f, 26);
+                            float radius = k % 3 == 2 ? 4.64f : 5.21f;
+                            if (any_of(ruins.begin(), ruins.end(), [&](const Prop &v) {
+                                    return dist(loc, v.p) < radius * s + v.radius + 3;
+                                }))
+                                continue;
+                            add(k % 3 == 0   ? "gSpire0"
+                                : k % 3 == 1 ? "gSpire1"
+                                             : "gSpire2",
+                                loc, s, a, radius,
+                                k % 3 == 0   ? 28.f
+                                : k % 3 == 1 ? 35.f
+                                             : 37.f);
                         } else if (j == 5 || j == 6 || j == 7)
                             add("windCliff", loc, s * 6, a, 1.09f, 2, rgb(j == 5 ? 0x70dedf : 0xdbe6ff));
                         else
@@ -270,7 +296,7 @@ struct Land {
         }
         // Keep interaction pads and field fights clear.
         erase_if(ruins, [&](const Prop &v) {
-            if (string_view(v.key) == "windTower" || string_view(v.key) == "windWheel")
+            if (string_view(v.key) == "gWaystone" || string_view(v.key) == "windWheel")
                 return false;
             for (auto s : sites)
                 if (dist(v.p, s.p) <
@@ -291,6 +317,10 @@ struct Land {
         for (const auto &q : ruins) {
             if (abs(p.x - q.p.x) > 50 || abs(p.z - q.p.z) > 50)
                 continue;
+            if (string_view(q.key) == "gGate") {
+                p = q.p + gateSlide(p - q.p);
+                continue;
+            }
             if (string_view(q.key) == "windArc" || string_view(q.key) == "windRuin") {
                 bool arch = string_view(q.key) == "windArc";
                 auto rot = Y(q.yaw);
@@ -341,8 +371,9 @@ struct Land {
         sort(tiles.begin(), tiles.end(), [](Tile a, Tile b) { return a.s < b.s; });
         out.reserve(tiles.size() * 1900);
         auto pointAt = [&](int x, int z) {
-            return Vertex({float(x * 4 - edge), h(x, z), float(z * 4 - edge)}, normal(x, z), colorAt(x, z),
-                          100);
+            // sceneVS recovers the path weight before normalizing. No new vertex stream is needed.
+            V n=normal(x,z)*(1.f+at(x,z).path/255.f);
+            return Vertex({float(x * 4 - edge), h(x, z), float(z * 4 - edge)}, n, colorAt(x, z),100);
         };
         auto tri = [&](Vertex a, Vertex b, Vertex c) {
             if (max({a.p.y, b.p.y, c.p.y}) > -.1f) {
@@ -532,10 +563,12 @@ struct Input {
     bool run = false, ride = false, jump = false, wing = false, rise = false, dive = false, interact = false,
          dash = false, hit = false, skill = false, heal = false, salvage = false;
 };
+#include "SkyClock.inl"
 struct Range {
+    SkyClock sky;
     bool active = false, map = false, pause = false, help = false, hidden = false, autorun = false;
     int region = 0, nearSite = -1, enemy = -1, selected = -1;
-    float boost = 0, boostCd = 0, autosave = 0, notice = 0, regionTime = 0, hitTime = 0, light = 0, step = 0;
+    float boost = 0, boostCd = 0, autosave = 0, notice = 0, regionTime = 0, hitTime = 0, step = 0;
     int lane = 0, approach = 0;
     float mapZoom = 1;
     V mapCenter{}, aim{};

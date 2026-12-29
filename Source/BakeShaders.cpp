@@ -45,8 +45,9 @@ int wmain(int argc, wchar_t **argv) {
 bool matches(std::string_view src){return src==slice(original);}
 )";
     std::string lookup;
-    for (const char *entry : {"sceneVS", "screen", "shadowVS", "rainVS", "mirrorVS", "world", "effect",
-                              "atmosphere", "mirrorPS", "mirrorAtmosphere", "finish"}) {
+    for (const char *entry :
+         {"sceneVS", "screen", "shadowVS", "rainVS", "mirrorVS", "world", "effect", "grovePS", "crownVS",
+          "shelterVS", "crownDepth", "atmosphere", "mirrorPS", "mirrorAtmosphere", "finish"}) {
         const char *profile = std::string_view(entry).ends_with("VS") || std::string_view(entry) == "screen"
                                   ? "vs_5_1"
                                   : "ps_5_1";

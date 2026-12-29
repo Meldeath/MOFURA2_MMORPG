@@ -383,7 +383,7 @@ void rangeHud() {
             row("지도에서 B    /    L", "필드 보스 선택   /   내해 호위전 출항지로 이동");
             row("1 또는 좌클릭   /   2", "기본 공격   /   강공격   ·   탈것에서 내려 사용");
             row("4", "수호자 전투 중 생명력 회복");
-            row("F8   /   F10", "화면 안내 전환   /   낮과 노을 전환");
+            row("F8    /    F10", "안내 표시   /   시간대 변경   ·   Shift + F10   시간 흐름");
             row("Esc", "일시 정지   ·   거점 귀환 또는 저장 후 종료");
             if (button(cx - 190, cy + 258, 380, 52, "H    탐험 계속", false, true))
                 r.help = false;
@@ -466,6 +466,12 @@ void rangeHud() {
                 : p.y < .10f ? "수면 이동   ·   L 승선"
                              : "도보"),
          17, ice, 0, bold);
+    if (!r.inCombat() && !r.lane && !r.autorun && r.enemy < 0) {
+        rect(37, 141, 205, 36, ink, 178, 5);
+        auto tone = r.sky.label() == 2 ? ice : gold;
+        text(56, 148, format("F10    {}    ·    {}", upland::SkyClock::names[r.sky.label()],
+                             r.sky.automatic ? "자동" : "고정"), 16, tone, 0, bold);
+    }
     if (r.heart.active) {
         text(54, 150, g.hero.job ? "원거리 공격   ·   24 m" : "기본 7.6 m   ·   강공격 13 m", 17, gold, 0,
              bold);

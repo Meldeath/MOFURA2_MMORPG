@@ -7,6 +7,9 @@ cbuffer Scene : register(b0) {
 Texture2D<float> shadowTex : register(t0);
 Texture2D<float4> hdr : register(t1);
 Texture2D<float> depthTex : register(t2);
+Texture2DArray<float4> vistaTex : register(t4);
+Texture2DArray<float4> groveTex : register(t5);
+SamplerState vistaWrap : register(s2);
 SamplerComparisonState cmp : register(s0);
 SamplerState linearClamp : register(s1);
 #define time eyeTime.w
@@ -199,39 +202,98 @@ float3 dawnSky(float3 r){
  }
  return lerp(dawnHorizon(),c,smoothstep(-.019,.035,r.y));
 }
+// Cloud-light channels are the four continental lighting keys in cyclic order.
+float3 periodColor(float3 noon,float3 sunset,float3 midnight,float3 dawnColor){
+    return noon*cloudLight.x+sunset*cloudLight.y+midnight*cloudLight.z+dawnColor*cloudLight.w;
+}
+float3 lunarAxis(float east){
+    return normalize(lerp(float3(-.365,.305,.91),float3(1,.335,.27),east));
+}
+float3 coastHorizon(float east){
+    float3 horizonColor=periodColor(float3(.45,.67,.802),float3(1.12,.41,.225),
+                                     float3(.038,.105,.186),float3(.89,.592,.547));
+    return lerp(horizonColor,periodColor(float3(.89,.473,.37),float3(1.055,.284,.145),
+                 float3(.166,.052,.123),float3(.803,.372,.37)),east);
+}
+float starLayer(float2 uv,float scale,float t){
+    float2 tile=floor(uv*scale);
+    float phase=hash(tile+18.3),hot=hash(tile);
+    float2 delta=frac(uv*scale)-.14-.72*float2(phase,hash(tile+97));
+    float d2=dot(delta,delta);
+    return pow(hot,16)*exp2(-d2*146)*(.62+.38*sin(phase*71+t));
+}
 float3 windSky(float3 r){
-    float y=saturate(r.y);
-    float3 rim=lerp(float3(.51,.76,.953),float3(1.33,.572,.258),dusk()*.79);
-    float3 top=lerp(float3(.029,.212,.58),float3(.19,.15,.43),dusk());
-    float3 c=lerp(rim,top,pow(y,.52));
-    float2 p=r.xz*1.31/(y+.059)+float2(.005*time,0);
-    float layer=fb(p+fb(p*1.7)*.66);
-    float mist=smoothstep(.474,.644,layer)*smoothstep(.0,.108,y);
-    float3 cloud=lerp(float3(.57,.74,.89),float3(1.57,1.48,1.19),smoothstep(.49,.67,layer));
-    c=lerp(c,cloud*lerp(1,float3(1,.58,.41),dusk()*.9),mist);
-    float light=saturate(dot(sun,r));
-    c+=float3(1,.8,.49)*(.43*pow(light,13)+2*pow(light,235)+3*smoothstep(.9993,.9997,light));
-    float moon=distance(r,normalize(float3(-.39,.32,1)));
-    c+=float3(.46,.75,1)*(.63*(1-smoothstep(.076,.078,moon))+.23*exp(-9*moon))*(1-mist);
-    float east=smoothstep(3440,5290,eyeTime.x);
-    if(east>0){
-       float3 duskSky=lerp(float3(1.3,.553,.325),float3(.042,.033,.19),pow(y,.448));
-       float3 amberCloud=lerp(float3(.506,.194,.238),float3(1.41,.616,.338),smoothstep(.51,.663,layer));
-       float2 stars=r.xz/(.28+y)*135;
-       duskSky+=pow(hash(floor(stars)),34)*saturate(1-length(frac(stars)-.5)*4.2)*smoothstep(.13,.4,y)*1.66;
-       float3 axis=normalize(float3(1,.335,.27));
-       float disk=distance(r,axis);
-       float maria=fb(r.xy*28+r.zy*8);
-       duskSky+=float3(1,.23,.084)*(.44*exp(-max(0,disk-.138)*11)+.60*exp(-120*abs(disk-.143)));
-       float3 orb=lerp(float3(.66,.057,.041),float3(1.94,.54,.148),smoothstep(.25,.76,maria+disk));
-       float shade=distance(r,normalize(axis+float3(.055,.052,-.057)));
-       orb*=.59+.41*smoothstep(.067,.173,shade);
-       duskSky=lerp(duskSky,orb,1-smoothstep(.1415,.143,disk));
-       duskSky+=float3(1.4,.53,.2)*exp(-1150*abs(disk-.143));
-       duskSky=lerp(duskSky,amberCloud,mist*.72);
-       c=lerp(c,duskSky,east);
+    float y=saturate(r.y),east=smoothstep(3540,5190,eyeTime.x);
+    float night=cloudLight.z;
+    float3 rim=coastHorizon(east);
+    float3 top=periodColor(float3(.019,.143,.37),float3(.044,.053,.199),
+                           float3(.002,.006,.035),float3(.096,.21,.405));
+    top=lerp(top,top*float3(1.35,.61,.85),east);
+    float3 c=lerp(rim,top,1-exp(-y*4.21));
+    float horizonMask=smoothstep(.002,.119,y);
+    float2 starUV=r.xz/(1.08+y);
+    float3 axis=lunarAxis(east);
+    float3 moonTint=lerp(float3(.42,.86,1.17),float3(1.29,.235,.099),east);
+    float d=distance(r,axis);
+    float3 sunColor=periodColor(float3(1,.829,.56),float3(1,.38,.128),
+                                 float3(0,0,0),float3(1,.62,.398));
+    float alignment=saturate(dot(sun,r));
+    c+=sunColor*(.46*pow(alignment,12)+2.22*pow(alignment,174)+
+                 3.7*smoothstep(.9982,.9987,alignment));
+    // A broken, inclined halo. It is attached to the lunar pole, with no screen-space drift.
+    float3 tangent=normalize(cross(float3(0,1,0),axis));
+    float2 orbUV=float2(dot(r,tangent),dot(r,cross(axis,tangent)));
+    float2 ringP=float2(.95*orbUV.x+.312*orbUV.y,-.312*orbUV.x+.95*orbUV.y);
+    float radius=lerp(.088,.132,east);
+    float size=d/radius;
+    float2 plane=ringP/float2(radius*2.04,radius*.416);
+    float ring=length(plane);
+    float foil=abs(ring-1);
+    float angle=atan2(plane.y,plane.x+.00001);
+    float gap=smoothstep(.043,.24,frac(angle*1.75+time*.003));
+    float wire=.84*exp(-foil*88)+.37*exp(-abs(foil-.11)*161);
+    wire+=.128*exp(-foil*15)*gap;
+    float disk=1-smoothstep(.991,1.006,size);
+    float maria=fb(orbUV*39)+.32*noise(orbUV*217);
+    float limb=smoothstep(.52,1,size);
+    float carved=distance(orbUV/radius,float2(.32,.19));
+    float3 sphere=moonTint*(.68+.78*limb+.44*maria)*(.33+.67*smoothstep(.72,.81,carved));
+    sphere+=moonTint*.72*exp(-abs(size-.988)*77);
+    float power=.114+.125*cloudLight.y+night*.821+east*.69;
+    c+=moonTint*(.216*exp(-2.96*max(0,size-1))+.086*exp(-.77*size))*power;
+    c=lerp(c,sphere,disk*saturate(power+.12));
+    c+=moonTint*wire*power*gap*step(0,dot(axis,r))*(ringP.y<0?1:1-disk);
+    // Fine stars, a luminous magnetic curtain and a higher violet fold in the night sky.
+    [branch]if(night>.001){
+        float stars=starLayer(starUV,142,time*1.64)+.38*starLayer(starUV,256,time*1.1);
+        float2 field=starUV*float2(4,1.8)+float2(.016*time,.001*time);
+        float band=.238+.078*sin(field.x*3.1+field.y)+.127*fb(field*1.84);
+        float height=y-band;
+        float veil=exp(-abs(height)*lerp(42,8,smoothstep(-.034,.05,height)));
+        float curtains=fb(field*float2(22,2)+float2(1.53*y,-.044*time));
+        float filaments=noise(field*float2(103,1.7)+float2(y*3.57,0));
+        float glow=veil*(.24+.93*curtains+.35*filaments)*(.42+.58*sin(field.x*.72+1.1));
+        float3 rays=lerp(float3(.012,.64,.476),float3(.523,.095,.33),east);
+        rays=lerp(rays,float3(.264,.147,.85),smoothstep(-.02,.16,height));
+        c+=night*horizonMask*(1-disk)*(stars*float3(.764,.917,1.23)+rays*max(0,glow)*.37);
     }
-    return c;
+    float2 p=r.xz/(y+.098)+float2(.013*time,.003*time)+eyeTime.xz*.00033;
+    p.y*=1.28;
+    float body=fb(p*.69+fb(p*.83)*.48);
+    float layer=body*.79+.21*fb(p*3.6+body);
+    float mask=smoothstep(.49,.648,layer)*horizonMask;
+    float high=smoothstep(.552,.674,layer);
+    float sunScatter=pow(alignment,8);
+    float3 base=periodColor(float3(.27,.423,.622),float3(.24,.124,.265),float3(.012,.025,.078),float3(.33,.365,.553));
+    float3 crest=periodColor(float3(1.42,1.39,1.33),float3(1.45,.602,.297),float3(.076,.136,.212),float3(1.25,.889,.781));
+    float3 cloud=lerp(base,crest,high);
+    cloud+=.173*sunColor*(1-high)*smoothstep(.63,.713,body);
+    cloud+=sunColor*(.12+.77*sunScatter)*(1-high);
+    cloud=lerp(cloud,cloud*float3(1.18,.71,.76),east);
+    c=lerp(c,cloud,mask*(.898-.42*night-.17*east));
+    float wisps=smoothstep(.518,.73,fb(p*float2(.47,4.37)+1.14*body));
+    c=lerp(c,crest,.21*wisps*horizonMask);
+    return lerp(rim,c,smoothstep(-.018,.045,r.y));
 }
 float3 sky(float3 r) {
  if(transit.w < -10)return windSky(r);
@@ -354,6 +416,30 @@ float3 transform(Input i) {
    float fold=saturate(( .67*cosh(i.p.x*.382)-.67-i.p.y)*2.3);
    p.z+=fold*(.092*sin(i.p.x*3.6+time*3.7)+.061*sin(time*5+i.p.x*2));
  }
+ if(transit.w < -10 && (id==1||id==102||id==103)){
+   float wave=sin(p.x*.478+p.z*.273-time*1.743)+.53*sin(p.x*1.74-p.z*.62-time*2.42);
+   float bend=max(0,i.p.y);
+   p.xz+=float2(.154,.066)*bend*bend*(.73+wave);
+   p.y-=bend*.027*wave*wave;
+ }
+ if((id>=176&&id<=186)||id==199){
+    // Bend the branch and its foliage with the same wave and a fixed root.
+    float3 root=float3(i.a.w,i.b.w,i.d.w);
+    float h=max(0,p.y-root.y);
+    float gust=sin(time*1.174+root.x*.32+root.z*.43)+.53*sin(time*1.83-root.x*.21);
+    float flutter=sin(dot(p,float3(1.8,.86,.72))+time*3.27);
+    float bend=.011*h*gust+.049*flutter*smoothstep(.11,1.85,h);
+    p.xz+=float2(.90,.43)*bend*(1+.77*weather.y);
+ }
+ if(id==190||id==191||id==202){
+    float drop=max(0,-i.p.y);
+    p.xz+=drop*float2(.042,.016)*sin(time*1.82+i.a.w*.43+i.d.w);
+ }
+ if(id==104||id==105){
+   float sway=sin(time*1.56+p.x*.62+p.z*.37)+.38*sin(time*3.29+p.x*1.73);
+   p.xz+=float2(.083,.044)*sway*smoothstep(1.9,6.7,i.p.y);
+   if(id==105)p.y+=.036*sin(3.61*time+p.x*3+p.z);
+ }
  if(id==1||id==2||id==14) {
    float sway=sin(p.x*1.4+p.z*.76+time*2.4)+sin(p.x*.55-p.z*.51+time*1.74);
    if(id!=14)p.x+=sway*(1+weather.y*.62)*(id==1?max(i.p.y,0)*.16:.054);
@@ -380,6 +466,8 @@ Pixel sceneVS(Input i) {
  Pixel o;
  o.wp=transform(i);
  o.corner=i.p.xy;
+ // Terrain uses normal magnitude for its interpolated road mask.
+ if(round(i.c.w*255)==100)o.corner.x=saturate(length(i.n)-1);
  if(round(i.c.w*255)==15){
     float3 pivot=float3(i.a.w,i.b.w,i.d.w);
     o.wp=pivot+normalize(rightRay.xyz)*i.p.x*length(i.a.xyz)+normalize(upRay.xyz)*i.p.y*length(i.b.xyz);
@@ -388,6 +476,16 @@ Pixel sceneVS(Input i) {
  o.n=normalize(float3(dot(i.a.xyz,i.n),dot(i.b.xyz,i.n),dot(i.d.xyz,i.n))+1e-7);
  o.id=round(i.c.w*255);
  o.col=float4(i.c.xyz*(o.id==11||o.id==0||o.id==1||o.id==2||o.id==7||o.id==12||o.id==15||o.id==19||o.id==20||o.id==31||o.id==35||o.id==36?i.dye.rgb:1),i.dye.a);
+ if(o.id>=128&&o.id<208){
+    // UV and base occlusion in NORMAL. Signed local normal in RGB8.
+    float3 local=i.c.xyz*2-1;
+    float3 r0=i.a.xyz,r1=i.b.xyz,r2=i.d.xyz;
+    float3 inv=1/max(r0*r0+r1*r1+r2*r2,.000001);
+    float3 normal=local*inv;
+    o.n=normalize(float3(dot(r0,normal),dot(r1,normal),dot(r2,normal)));
+    o.corner=i.n.xy;
+    o.col.rgb=i.n.z*i.dye.rgb;
+ }
  if(o.id==69||o.id==78)o.col.rgb*=i.dye.rgb;
  if(o.id==17||o.id==18)o.col=i.dye;
  if(o.id==40){o.corner=i.p.xz; o.col=i.dye;}
@@ -809,7 +907,139 @@ float3 palaceFloor(Pixel i,float3 v){
  color+=float3(.741,.371,.137)*palace.z*exp(-abs(p.x)*.61)*smoothstep(.2,24,p.y);
  return lerp(color,brass,.81*border);
 }
+// The same source layers supply the ground, settlement meshes and reflected scenery.
+float3 sceneryTile(float2 uv,float layer){
+ return vistaTex.Sample(vistaWrap,float3(uv,layer)).rgb;
+}
+float3 vistaColor(Pixel i){
+ float3 n=normalize(i.n);
+ float3 c=sceneryTile(i.corner,i.id-128);
+ if(i.id==160){
+    // Project a second, metre-scale rock pattern over the full cliff UVs.
+    float3 p=i.wp*.148;
+    float3 weight=pow(abs(n),4);
+    weight/=max(.001,dot(weight,float3(1,1,1)));
+    float3 detail=sceneryTile(p.zy,35)*weight.x+sceneryTile(p.xz,35)*weight.y+sceneryTile(p.xy,35)*weight.z;
+    float moss=smoothstep(.39,.88,n.y+.28*(detail.g-.5));
+    float3 slate=c*float3(.83,.966,1.078)*(.49+detail*1.14);
+    float3 cover=sceneryTile(p.xz*.68,33)*float3(1.07,1.32,1.15);
+    c=lerp(slate,cover,moss*.87);
+ }else{
+    c*=1.15;
+    if(i.id==135||i.id==148)c*=float3(.71,.94,1.19);
+    if(i.id==133||i.id==157||i.id==140)c*=float3(1.02,1.,.974);
+ }
+ return c*i.col.rgb;
+}
+float3 marketStone(float3 p){
+ float lane=abs(p.x+4);
+ float2 q=float2(lane,p.z-75);
+ float3 tile=sceneryTile(q*.211,39)*float3(1.36,1.35,1.37);
+ float3 spine=sceneryTile(q/4.5,37)*float3(1.32,1.39,1.49);
+ float3 bands=sceneryTile(q*float2(.74,.38),36)*float3(.70,.86,1.13);
+ float3 inlay=sceneryTile(q*.36,38)*float3(1.12,1.19,1.29);
+ float aa=max(.008,fwidth(lane)*.64);
+ float3 c=lerp(spine,tile,smoothstep(2.25-aa,2.25+aa,lane));
+ c=lerp(c,inlay,smoothstep(3.4,3.5,lane));
+ float stripe=abs(lane-2.64);
+ c=lerp(c,bands,1-smoothstep(.36-aa,.36+aa,stripe));
+ float brass=(1-smoothstep(.019,.019+aa,abs(stripe-.36)))*saturate(.046/aa);
+ return lerp(c,float3(.86,.66,.343),brass);
+}
+// Material 176-183 and 199 contain leaf masks. Sample the same coverage in all four passes.
+bool leafCard(uint id){return (id>=176&&id<=183)||id==199;}
+struct LeafDepth {
+ float4 p:SV_Position;
+ float2 uv:TEXCOORD0;
+ nointerpolation uint id:MAT;
+};
+LeafDepth crownVS(Input i){
+ LeafDepth o;
+ o.p=shadowVS(i); o.uv=i.n.xy; o.id=round(i.c.w*255);
+ return o;
+}
+LeafDepth shelterVS(Input i){
+ LeafDepth o=crownVS(i);
+ o.p=rainVS(i);
+ return o;
+}
+void crownDepth(LeafDepth i){
+ if(leafCard(i.id))clip(groveTex.Sample(vistaWrap,float3(i.uv,i.id-176)).a-.395);
+}
+
+float4 grovePS(Pixel i):SV_Target {
+ uint id=i.id;
+ float4 sampleColor=groveTex.Sample(vistaWrap,float3(i.corner,id-176));
+ bool leaf=leafCard(id);
+ if(leaf)clip(sampleColor.a-.395);
+ float3 p=i.wp,n=normalize(i.n),ray=eyeTime.xyz-p;
+ float d=length(ray);
+ float3 v=ray/max(.001,d);
+ bool continent=transit.w < -10;
+ float east=smoothstep(3540,5190,eyeTime.x);
+ float3 c=sampleColor.rgb*i.col.rgb;
+ if(leaf){
+    if(id==179)c*=float3(1.2,1.41,1.53);
+    else if(id==181||id==182||id==183||id==199)c*=1.55;
+    else c*=1.145;
+ }else if(id>=184&&id<=186){
+    c=sampleColor.rgb*float3(.93,.924,1);
+    if(id==186)c*=float3(1.29,1.51,1.7);
+ }else c*=1.18;
+ float shadow=pcf(p,n);
+ float lambert=dot(n,sun);
+ float3 lightColor=lerp(float3(.24,.41,.81),float3(1.39,1.169,.86),day);
+ lightColor=lerp(lightColor,float3(1.68,.594,.224),.89*dusk())*(1-.73*weather.y-.23*weather.x);
+ float3 ambient=lerp(float3(.16,.131,.31),float3(.306,.387,.565),day);
+ ambient*=lerp(float3(1,1,1),float3(.58,.76,.92),weather.y);
+ if(continent){
+    ambient=periodColor(float3(.284,.399,.541),float3(.19,.205,.38),
+                        float3(.048,.097,.196),float3(.211,.317,.482));
+    lightColor=periodColor(float3(1.03,.925,.716),float3(1.35,.537,.224),
+                           float3(.094,.322,.544),float3(1.04,.644,.471));
+    ambient=lerp(ambient,ambient*float3(1.32,.712,.949),east);
+    lightColor=lerp(lightColor,lightColor*float3(1.28,.749,.787),east);
+ }
+ if(!continent&&winter.x>0&&i.col.a<0)
+    c=lerp(c,float3(.849,.937,1.03),winter.x*snowLayer(p,n,leaf?2:id,.48));
+ float glow=0;
+ if(id==190||id==191){
+    glow=smoothstep(.44,.91,sampleColor.r)*(.19+.71*sampleColor.g);
+    c*=float3(1.1,.793,.556);
+ }
+ if(id==202){
+    glow=max(sampleColor.a*1.24,smoothstep(.42,.79,sampleColor.r)*.7);
+    c*=float3(1.06,.86,.77);
+ }
+ if(id==200||id==203||id==205)glow+=sampleColor.a*.78;
+ float facing=leaf?saturate(lambert*.66+.36):saturate(lambert);
+ float3 lighting=ambient*(.75+.29*n.y)+lightColor*(facing*shadow);
+ if(leaf){
+    float through=pow(saturate(dot(-v,sun)),4);
+    lighting+=ambient*.36+lightColor*(.066+(.39*through+.17*saturate(-lambert))*shadow);
+    lighting*=.85+.25*saturate(n.y);
+ }else{
+    lighting+=float3(.11,.135,.17)*(.57+.43*day);
+ }
+ float3 color=c*c*lighting;
+ color+=glow*float3(1.21,.426,.075)*(1.54-.72*day);
+ if(!continent){
+    if(d<42 && (leaf||id>=187)){
+       [unroll] for(int j=0;j<8;j++){
+          float3 delta=flares[j].xyz-p;
+          color+=c*float3(.61,.32,.121)*flares[j].w/(1+dot(delta,delta));
+       }
+    }
+    color=lerp(color,hazeColor(),veil(p,d));
+ }else{
+    float fog=1-exp(-max(0,d-16)*(.00016+.000238*saturate((365-p.y)/342)));
+    color=lerp(color,coastHorizon(east),fog);
+ }
+ return float4(color,1);
+}
 float4 mirrorPS(Pixel i):SV_Target{
+ if(i.id>=176&&i.id<208)return grovePS(i);
+ if(i.id>=128&&i.id<176)i.col.rgb=vistaColor(i);
  if(palace.x>0)return float4(palaceLight(i,normalize(eyeTime.xyz*float3(1,-1,1)-i.wp)),1);
  if(dawn.x>0)return float4(dawnLight(i,normalize(eyeTime.xyz*float3(1,-1,1)-i.wp)),1);
  if(vault.x>1.5)return float4(vaultLight(i,normalize(eyeTime.xyz*float3(1,-1,1)-i.wp)),1);
@@ -1310,6 +1540,10 @@ float3 windLight(Pixel i,float3 v,float d){
      float f=transit.w < -33.5 ? seaSwell(q*.053+time*.05) : fb(q*.053+time*.05);
      float2 smallWave=q*float2(.6,1.85)+float2(f*4,time*.64);
      float ripples=transit.w < -33.5 ? seaNoise(smallWave) : noise(smallWave);
+     // Average unresolved wavelets before specular highlights turn into distant noise.
+     float pixelSpan=max(d*frame.y, length(fwidth(q)));
+     float visibleRipples=1-smoothstep(.147,1.71,pixelSpan);
+     ripples=lerp(.49+.149*(f-.5),ripples,.052+.948*visibleRipples);
      float foam=1-smoothstep(.004,.065,shore+f*.058+.023*sin(shore*83-time*3));
      c=lerp(float3(.045,.74,.77),float3(.014,.18,.41),smoothstep(.1,.68,shore+f*.22));
      c*=.85+.25*f;
@@ -1353,6 +1587,21 @@ float3 windLight(Pixel i,float3 v,float d){
              c+=float3(.42,.85,.93)*trail*(band+.68*turbulence)*(.17+1.48*ripples*ripples);
          }
      }
+    float night=cloudLight.z;
+    float3 waterTint=periodColor(float3(.724,.892,.853),float3(.467,.381,.53),
+                                 float3(.066,.139,.29),float3(.691,.736,.832));
+    float3 reflection=normalize(reflect(-v,float3(0,1,0)));
+    float2 moon=lunarAxis(east).xz;
+    float2 ripple=reflection.xz+float2(ripples-.5,f-.5)*float2(.164,.035);
+    float alignMoon=saturate(dot(normalize(ripple),normalize(moon)));
+    float alignSun=saturate(dot(normalize(ripple),normalize(sun.xz)));
+    float streak=lerp(.052,1.51,smoothstep(.33,.72,ripples))*smoothstep(.04,.24,1-saturate(v.y));
+    streak*=.38+.62*visibleRipples;
+    float3 glints=periodColor(float3(.44,.46,.41),float3(1.25,.428,.105),float3(0,0,0),float3(.94,.51,.31));
+    float3 shimmer=lerp(float3(.096,.61,.776),float3(1.124,.137,.061),east);
+    c=c*waterTint+pow(1-saturate(v.y),4)*coastHorizon(east)*.39;
+    c+=streak*(pow(alignSun,172)*glints+pow(alignMoon,143)*night*shimmer);
+    c+=float3(.025,.259,.33)*night*(foam+smoothstep(.87,.965,ripples));
  }else{
     if(i.id==100){
         float n1=noise(q*.062),n2=noise(q*.273+.5*n1),grain=noise(q*2.66);
@@ -1362,37 +1611,121 @@ float3 windLight(Pixel i,float3 v,float d){
         c*=.84+.20*n1+.13*n2+(grain-.5)*.13;
         if(p.x>4096){
             c=lerp(c,float3(.515,.274,.281)*(.58+.59*rock+.18*n2),slope*.88);
-            float layer=sin(p.y*.82+n1+.54*n2);
+            float layer=sin(p.y*.67+2.4*n1+1.13*n2)*.68*(1-smoothstep(.8,3.5,fwidth(p.y)));
             c*=.953+.103*layer*slope;
             float caldera=length(q-float2(8964,2288));
             float lava=(1-smoothstep(237,338,caldera))*(1-smoothstep(.38,.54,n2));
             c+=lava*float3(1.38,.31,.05);
         }
+        float3 grassTex=sceneryTile(q*.154,east>.5?34:33);
+        float3 hillTex=sceneryTile(float2(q.x+.37*q.y,q.y+p.y*.8)*.148,35);
+        float3 grit=lerp(grassTex*float3(2.16,2.02,2.48),hillTex*2,slope);
+        c*=lerp(1,clamp(grit,.57,1.39),.81*(1-smoothstep(70,260,d))*(1-.83*i.corner.x));
         c=lerp(c,float3(.16,.59,.58),1-smoothstep(-2.6,1,p.y));
     }
-    float border=pow(1-saturate(dot(n,v)),3);
-    float3 ambient=lerp(float3(.21,.26,.37),float3(.51,.66,.82),saturate(.5+.5*n.y));
-    float3 direct=lerp(float3(1.07,.94,.71),float3(1.37,.62,.29),dusk());
-    float cloudShadow=.54+.46*smoothstep(.28,.65,noise(q*.00153+.011*time));
-    float3 lit=c*c*(ambient*.74+direct*(.11+.89*sunDot)*sh*cloudShadow);
-    if(i.id==2)lit+=c*c*.20+.072*border*c;
-    if(i.id==6)lit+=pow(saturate(dot(n,normalize(v+sun))),34)*1.17*sh;
-    if(i.id==55||i.id==11)lit+=c*c*1.76;
-    c=lit+border*.034;
-    if(i.id==100)c*=lerp(.78,1.09,smoothstep(.18,.69,noise(q*.0097)));
-    if(i.id==2)c*=float3(.93,.86,.94);
+    // Use cooler shadow planes, warm illuminated facets and a thin grazing highlight.
+    float edge=pow(1-saturate(dot(n,v)),3);
+    float up=saturate(.5+.5*n.y);
+    float field=1-smoothstep(92,295,d);
+    float3 ambient=periodColor(float3(.284,.399,.541),float3(.19,.205,.38),
+                               float3(.048,.097,.196),float3(.211,.317,.482));
+    float3 direct=periodColor(float3(1.03,.925,.716),float3(1.35,.537,.224),
+                              float3(.094,.322,.544),float3(1.04,.644,.471));
+    ambient=lerp(ambient,ambient*float3(1.32,.712,.949),east);
+    direct=lerp(direct,direct*float3(1.28,.749,.787)+float3(.29,.008,.003)*cloudLight.z,east);
+    float cloudShadow=.48+.52*smoothstep(.28,.65,noise(q*.00238+.009*time));
+    float terminator=lerp(sunDot,smoothstep(.21,.36,sunDot),.196);
+    float3 albedo=c*c;
+    float3 lit=albedo*(ambient*(.47+.53*up)+direct*(.045+.955*terminator)*sh*cloudShadow);
+    if(i.id==100){
+        // Coloured strata, dappled light and fine, broken soil flecks.
+        float patch=noise(q*.073+noise(q*.029)*1.8);
+        float grass=smoothstep(.018,.13,c.g-c.r);
+        float3 shift=lerp(float3(.78,.93,1.04),float3(1.29,1.04,.85),patch);
+        lit*=lerp(1,shift,grass)*lerp(.68,1.095,smoothstep(.18,.69,noise(q*.0097)));
+        float speck=noise(q*float2(4.65,6.3)+.38*patch);
+        lit*=1+field*(.12*(speck-.5)-.155*smoothstep(.731,.86,speck));
+        // Worn stone fragments in the centre of the paths. Every mark stays
+        // in world coordinates so the texture stays in place across LOD changes.
+        float2 tileUV=q*float2(.938,1.64);
+        float footprint=length(fwidth(tileUV));
+        float road=smoothstep(.47,.91,i.corner.x+.173*(patch-.47))*(1-smoothstep(.05,.38,footprint));
+        [branch]if(road>.001){
+            tileUV+=float2(.064,-.083)*(speck-.51)+.136*float2(patch,noise(q*.85));
+            tileUV.x+=hash(float2(floor(tileUV.y),14.67));
+            float2 local=frac(tileUV)-.5;
+            float variation=hash(floor(tileUV));
+            float2 gap=.5-abs(local);
+            float seam=min(gap.x,gap.y*.716);
+            float wear=smoothstep(.028,.164,variation+.18*patch-.094);
+            float foundation=1-smoothstep(.005,.03+footprint*.21,seam);
+            float lip=smoothstep(.009,.04,seam)*(1-smoothstep(.041,.082+footprint*.21,seam));
+            float face=(local.y>.0?.15:-.091)*lip;
+            float mineral=.87+.17*variation+face-.307*foundation;
+            float3 stone=lit*mineral*float3(.942,1.012,1.164);
+            lit=lerp(lit,stone,road*wear*.84);
+        }
+        if(cloudLight.z>.03 && d<47){
+            [unroll]for(int j=0;j<8;j++){
+                float3 delta=p-flares[j].xyz;
+                lit+=albedo*float3(1.71,.662,.187)*flares[j].w*cloudLight.z*exp2(-dot(delta,delta)*.032);
+            }
+        }
+    }
+    if(i.id==1||i.id==2||i.id==102||i.id==103){
+        float scatter=saturate(dot(-v,sun));
+        lit+=albedo*(.16*ambient+(.095+.235*scatter)*direct*sh);
+        if(i.id==1||i.id==102)lit*=lerp(.48,1.043,smoothstep(.0,.317,i.corner.y));
+        if(i.id==103)lit+=lerp(float3(.148,.314,.428),float3(.528,.184,.141),east)*
+                      (.032+.37*cloudLight.z)*smoothstep(.41,1,c.b);
+    }
+    if(i.id==6)lit+=pow(saturate(dot(n,normalize(v+sun))),37)*.87*sh*direct;
+    if(i.id==55||i.id==11)lit+=albedo*(.39+.22*day);
+    if(i.id==7)lit+=albedo*(.49+2.1*(1-day));
+    // Flower clusters, loose petals, paper windows and glazed eaves.
+    if(i.id==104||i.id==105){
+        float3 petalLight=albedo*(.82*ambient+.56*direct*(.43+.57*sh));
+        float blossom=i.id==105?1:.0;
+        float front=saturate(dot(sun,-v));
+        lit=lerp(lit,petalLight,.38+.36*blossom);
+        lit+=albedo*float3(.174,.066,.112)*(.21+cloudLight.z+.54*cloudLight.y);
+        lit*=.88+.25*noise(p.xz*3.41+p.y);
+        lit+=albedo*front*front*blossom*.19;
+    }
+    if(i.id==106){
+        float paper=.92+.14*noise(p.xz*2.64+float2(13.1,1.72)*p.y);
+        lit=lit*.42+albedo*paper*(.49+.72*(1-day));
+    }
+    if(i.id==107){
+        float shine=pow(saturate(dot(n,normalize(sun+v))),21);
+        lit+=sh*direct*shine*.095+edge*ambient*float3(.041,.11,.17);
+    }
+    if(i.id==1||i.id==100||i.id==102){
+        float3 delta=p-feet.xyz;
+        float radius=dot(delta.xz,delta.xz)+delta.y*delta.y*.43;
+        lit*=1-feet.w*(.49*exp(-radius*5.24)+.167*exp(-radius*.93));
+    }
+    c=lit+edge*ambient*.059;
  }
- float fog=1-exp(-d*(.00020+.00018*saturate((327-p.y)/316))-.000000013*d*d);
- float3 mist=lerp(float3(.274,.532,.816),float3(.95,.372,.18),dusk()*.74);
- mist+=.24*smoothstep(1410,5200,d);
- mist=lerp(mist,lerp(float3(.435,.235,.355),float3(1.12,.476,.287),smoothstep(350,4096,d)),east);
- c*=lerp(float3(1,1,1),float3(1.13,.85,.849),east);
- return lerp(c,mist,fog);
+ float facing=saturate(dot(sun,-v));
+ float air=saturate((365-p.y)/342);
+ float fog=1-exp(-max(d-16,0)*(.00016+.000238*air)-.000000018*d*d);
+ float3 horizonTint=coastHorizon(east);
+ float3 mid=periodColor(float3(.127,.28,.457),float3(.405,.143,.183),float3(.018,.052,.123),float3(.338,.392,.613));
+ mid=lerp(mid,mid*float3(1.89,.76,.83),east);
+ float aurora=cloudLight.z;
+ float3 mist=lerp(mid,horizonTint,smoothstep(180,3930,d));
+ // Mist settles in the hollows, leaving peaks and the close combat plane visible.
+ float bank=smoothstep(113,991,d)*exp(-max(0,p.y)*.008)*(.31+.37*cloudLight.w);
+ mist+=pow(facing,7)*(.081+.19*cloudLight.y)*lerp(float3(1,.599,.362),float3(.21,.46,1),aurora);
+ float3 graded=lerp(c,mist,saturate(fog+bank*(1-fog)));
+ return graded;
 }
 float4 world(Pixel i):SV_Target{
  float3 p=i.wp,N=normalize(i.n),v=eyeTime.xyz-p;
  float dist=length(v);v/=max(.001,dist);
  uint m=i.id;
+ if(m>=128&&m<176)i.col.rgb=vistaColor(i);
  if(transit.w < -10)return float4(windLight(i,v,dist),1);
  if(dawn.x>2.5)return float4(atlasLight(i,v),1);
  if(palace.x>0){
@@ -1447,7 +1780,10 @@ float4 world(Pixel i):SV_Target{
     base*=.86+.32*f+.08*grain;
     rough=.054;
  }
- if(m==3 && frame.w==0){
+ if(m==3 && frame.w==0 && N.y>.77 && p.z>73 && abs(p.y-8.8)<.24){
+    base=marketStone(p)*(.94+.092*f+.05*grain);
+    rough=.16;
+ }else if(m==3 && frame.w==0){
     courses(p,uv,dist,grain,f,base,N,rough);
     float riverLine=(1-smoothstep(.07,.92,p.y+.36*(f-.5)))*smoothstep(9,16,p.x);
     base*=lerp(float3(1,1,1),float3(.38,.525,.442),riverLine);
@@ -1483,8 +1819,40 @@ float4 world(Pixel i):SV_Target{
     if(m==10)base*=.84+.31*noise(uv*.34);
  }
 
+ if(frame.w==0 && m==10){
+    float3 grassTex=sceneryTile(p.xz*.169,33);
+    float3 stoneTex=sceneryTile(float2(p.x+.46*p.z,p.z+p.y*.773)*.215,35);
+    float pasture=smoothstep(.008,.074,base.g-base.r);
+    float steep=1-smoothstep(.61,.92,N.y);
+    float3 blades=lerp(base*float3(.81,.99,1.14),grassTex*float3(1.11,1.26,1.24),.64);
+    base=lerp(base,blades,pasture);
+    base=lerp(base,stoneTex*float3(.9,1,1.075),steep*.92);
+ }
  if(frame.w==0 && m==10 && dist<55)
     track(p,dist,grain,f,base,N,rough);
+ // Inlaid apron of the east watch and the wet stone trail to the seal.
+ if(frame.w==0 && m==10 && p.x>37 && p.x<59 && p.z>21 && p.z<54){
+    float2 delta=p.xz-float2(43,48);
+    float bank=length(delta);
+    float along=saturate((p.z-32)/16);
+    float cx=45+1.12*sin(3.141593*along)-2*smoothstep(.13,1,along);
+    float foot=abs(p.x-cx);
+    float trail=(1-smoothstep(1.04,1.34,foot+.29*(f-.42)))*smoothstep(32,35,p.z)*(1-smoothstep(47.9,48.1,p.z));
+    float gate=max(abs(p.z-32)-2.47,abs(p.x-49.5)-6.45);
+    float apron=1-smoothstep(-.04,.08,gate);
+    float3 pave=sceneryTile(p.xz*.237,39)*float3(1.14,1.24,1.38);
+    float3 band=sceneryTile(p.zx*.391,36)*float3(.61,.78,1.12);
+    float3 slate=sceneryTile(float2(p.x-cx,p.z)*float2(.39,.355),37)*float3(1.25,1.29,1.31);
+    float ring=abs(bank-2.27);
+    float stripe=min(abs(gate+.31),abs(ring-.19));
+    float edge=max(.009,.75*fwidth(stripe));
+    float3 inlay=lerp(pave,band,1-smoothstep(.15,.2,min(abs(gate+.31),ring)));
+    float brass=(1-smoothstep(.014,.014+edge,stripe))*saturate(.048/edge);
+    inlay=lerp(inlay,float3(.90,.72,.39),brass);
+    base=lerp(base,slate*(.94+.11*f),trail);
+    base=lerp(base,inlay*(.93+.13*f),max(apron,1-smoothstep(2.75,3.08,bank)));
+    rough=lerp(rough,.38,max(trail,apron));
+ }
  if((m==12||m==30) && frame.w==0 && dist<94 && p.x>14 && p.x<55 && p.z>-25 && p.z<68){
     float2 stoneUv=float2(p.x+p.z*.65,p.y+.127*p.x);
     float strata=fb(stoneUv*float2(.618,3.76)+.65*f);
@@ -1552,6 +1920,13 @@ float4 world(Pixel i):SV_Target{
  ambient+=float3(.081,.149,.256)*cloudLight.x*saturate(N.y+.38);
  float3 spec=rough*pow(saturate(dot(normalize(v+sun),N)),m==6?48:28)*direct*vis;
  float3 lit=base*base*(ambient+direct*ndl*vis*cloud)+spec;
+ if(m>=128&&m<176){
+    lit+=base*base*float3(.135,.177,.195)*(.57+.43*day);
+    if(m==158||m==133||m==157||m==168){
+       float lights=smoothstep(.112,.32,base.r-base.b)*smoothstep(.48,.87,base.r);
+       lit+=float3(1,.555,.131)*lights*(m==158?1.33:.41)*(1.45-.87*day);
+    }
+ }
  if(m==10&&p.z<73)lit*=.88+.28*noise(p.xz*3.3);
  if(m==11)lit*=.78+.34*noise(float2(p.x*35,p.y*2)+f*1.94);
  float rim=pow(1-saturate(dot(N,v)),3);
@@ -1796,6 +2171,8 @@ float3 studioPrint(float3 c,float2 p) {
 float4 finish(Full i):SV_Target {
  float2 uv=i.uv,px=frame.xy;
  float4 src=hdr.SampleLevel(linearClamp,uv,0);
+ // The inspection pass supplies display colors and a flat backdrop.
+ [branch]if(frame.z<0)return float4(src.rgb,1);
  float3 c=src.rgb;
  float z=zAt(uv),oc=0;
  float3 glow=0,aa=0,blur=0;
@@ -1843,9 +2220,14 @@ float4 finish(Full i):SV_Target {
     [branch]if(optics.z>.5)c=studioFocus(uv,z,c);
     c*=exp2(transit.y);
  }
- c*=1.04-.75*dot(q,q);
+ if(transit.w < -10){
+    // The same film curve resolves both the landscape and its player.
+    c*=1.042-.523*dot(q,q);
+    c+=float3(.0027,.0047,.0092);
+ }else c*=1.04-.75*dot(q,q);
  c=pow(max(0,c*(2.51*c+.03)/(c*(2.43*c+.59)+.14)),.4545);
- c=(c-.4)*1.085+.373; c=lerp(dot(c,float3(.24,.62,.14)),c,1.115);
+ c=(c-.4)*1.085+.373;
+ c=lerp(dot(c,float3(.24,.62,.14)),c,transit.w < -10?.968:1.115);
  [branch]if(optics.w>0 && transit.z>.5)c=studioPrint(c,i.p.xy);
  // Sweep the same gold edge over the old and new scenes. The swap happens
  // with the gate shut. The opacity is also used for text in the live atlas.

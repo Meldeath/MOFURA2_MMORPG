@@ -96,8 +96,15 @@ void rangeInput(Interface &ui, float dt) {
     }
     if (key(ImGuiKey_F8))
         r.hidden = !r.hidden;
-    if (key(ImGuiKey_F10))
-        r.light = 1 - r.light;
+    if (key(ImGuiKey_F10)) {
+        if (io.KeyShift)
+            r.sky.toggle();
+        else
+            r.sky.cycle();
+        if (!r.inCombat() && !r.fleet.aboard)
+            r.say(string(r.sky.automatic ? "시간 흐름 켜짐" : "시간대 고정") + "   ·   " +
+                      upland::SkyClock::names[r.sky.label()], 1.75f);
+    }
     if (r.fleet.aboard) {
         if (key(ImGuiKey_R))
             r.fleet.swing = 0;

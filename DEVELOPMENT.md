@@ -7,6 +7,75 @@
 - 독립 C++ 실행 파일에 MofuraRuntime, MofuraRenderer, MofuraRHI, MofuraImGui를 연결했습니다. 엔진의 D3D12RHI, 스왑 체인, CameraView, WAV 로더와 XAudio2 재생기를 사용합니다. 게임 전용 인스턴싱, 그림자와 후처리는 `Source/Renderer.h`와 `Content/Valley.hlsl`에 있습니다.
 - 월드와 충돌은 `Valley.h`, A* 길 찾기와 경로 단순화는 `Navigation.h`, 캐릭터 동작과 카메라는 `Actors.h`, 주민 동선은 `Town.h`, 풍등과 불꽃은 `Festival.h`, 의뢰와 전투는 `Adventure.h`, HUD와 메뉴는 `Interface.h`에서 관리합니다. 에디터용 레벨이나 .mofuraproject 형식을 사용하지 않습니다.
 
+## 동료와 NPC의 골격 애니메이션
+
+- `python Tools/Cast.py "G:\FModel\Export_WutheringWaves\Exports\Client\Content"`로 다시 변환합니다. Vista의 변환 환경을 사용합니다. 원본은 `Aki/Character/Role`과 `Aki/Character/NPC`에서 읽으며, 배포 시에는 `Content/Cast.rig`와 `Content/Cast.bc3`만 사용합니다. 모델 번호와 뼈 개수, 사용한 재질과 동작은 `Content/Cast.json`에서 확인할 수 있습니다.
+- 모델 0~2는 루엔(Jiyan), 이솔(BaiLian), 하진(Sanhua)입니다. 3~24는 NPC입니다. 모델 순서를 바꾸면 `Source/Town.h`의 의뢰별 배정, `Source/Actors.h`의 여관 손님 배정과 대화 카메라 높이도 함께 확인하세요. 신규 모델 추가 시 `Source/CastGPU.inl`의 모델 수와 텍스처 수를 맞춥니다.
+- 정점당 가장 큰 가중치 네 개를 정규화하고, 얼굴 표정 네 개의 변위를 저장합니다. 눈 감기와 한국어 대사의 A·I·O 입 모양은 정점 셰이더에서 혼합합니다. 대기와 이동은 체형별 기본 동작을 사용하며 공격은 원본 동작 일부를 기존 타격 시간에 맞춥니다. 게임이 직접 이동을 계산하므로 애니메이션의 루트 이동은 제외합니다. 탑승과 활 조준에는 관절 방향을 보정하고 기존 게임의 무기를 손에 부착합니다. 원본 재질은 게임의 셀 셰이딩과 1024픽셀 BC3 텍스처 101장으로 근사합니다.
+- `--yang-check`의 84~93번은 의뢰인과 동료 대화, 94~97번은 파티의 대기·달리기·공격·탑승, 98~103번은 주민 전체, 104번은 야간 파티, 105~106번은 폭포 인장 근처의 실제 몬스터 전투입니다.
+
+## 동쪽 초소와 별안개 폭포의 인장
+
+- `python Tools/Reed.py "G:\FModel\Export_WutheringWaves\Exports\Client\Content"`로 `Content/Reed.mesh`와 `Content/Reed.bc3`를 생성합니다. 변환 환경에는 `numpy`, `zstandard`, DXT5 저장을 지원하는 `Pillow`가 필요합니다. 이 도구는 `TianCheng`과 `ZhuiYueJie`에서 모델 12종을 읽고 8장의 텍스처를 9단계로 축소해 저장합니다. 런타임에는 원본 경로가 필요 없습니다.
+- 건물의 표면은 Vista에 있는 재질에 대응시키고, 목재와 금속 등 복합 재질은 게임 셰이더로 근사합니다. 등롱과 천막에 쓰는 번호는 200~207이며 Grove 텍스처 배열의 24~31번에 들어갑니다. 알파는 발광 마스크이므로 RGB와 별도로 축소합니다.
+- 지면 높이와 배치 제한은 `Source/Reed.h`, 건물과 인장 연출은 `Source/ReedLand.inl`에 있습니다. 길을 움직일 때는 `Content/Valley.hlsl`의 포장 범위와 `Source/Interface.h`의 지도 경로도 함께 확인하세요. 관문의 별 문양은 양면 메시로 생성하며, 관문 지붕과 함께 4cm 간격으로 높이를 계산해 활공과 카메라 충돌에 사용합니다.
+- `EastWatch.cmd`는 `--east-watch`로 별도 여정을 엽니다. `Saved/EastWatch.json`이 없으면 다리에서 시작하고, 있으면 같은 파일을 불러옵니다. 기존 파일이 손상되면 덮어쓰지 않고 오류를 표시합니다. 숨김 창을 사용하는 게임 자동 검사는 가상 데스크톱 해상도와 관계없이 입력 좌표와 렌더링 크기를 1600×900으로 맞춥니다.
+- 여정 단계 7에서 초소 대화가 가능합니다. 8에서는 청록색 결정과 고리가 나타나고, 9부터는 금빛이 남습니다. `--yang-check`는 66~83번 장면에서 관문, 폭포 인장과 지도, 야간 조명을 확인합니다. 탈것과 동료의 이동, 전투 지점 여덟 곳으로의 길 찾기, 관문과 정자 착지(30·60·144Hz), 의뢰 전환과 `Saved/Validation/reed-route.json` 재로드를 검사합니다.
+
+## 달물 강의 물안개정
+
+```powershell
+python Tools/Quay.py "G:\FModel\Export_WutheringWaves\Exports\Client\Content"
+```
+
+- Vista 도구와 같은 환경에서 실행합니다. `Tools/Quay.py`는 기단, 계단, 난간 기둥, 난간판, 누각 5개 모델을 `Content/Quay.mesh`로 변환합니다. 표면은 기존 `Vista.bc1`을 함께 사용합니다. 누각은 기둥 두께를 유지하면서 각 모서리의 시야를 넓혔습니다.
+- `Source/Quay.h`는 마을 동쪽 골목의 지형을 평탄하게 만들고 강변을 깎습니다. `field()`는 물 아래 지면, `floorY()`는 계단과 정자 바닥을 포함한 보행 높이입니다. `Source/QuayLand.inl`은 기둥과 난간의 충돌 영역을 설정하고 입구, 강변 조경, 야간 조명을 배치합니다. 정자 중심은 X 16.5m, Z 46m입니다.
+- `--yang-check`의 50~65번 화면에서 진입로와 실내, 야간, 지도, 지붕에서 본 폭포와 다리, 강에서 본 정자를 확인할 수 있습니다. 마을, 다리 양쪽, 폭포 인장과의 왕복 경로, 난간과 기둥, 카메라의 처마 통과 여부, 배의 서쪽 항로 경계도 검사합니다.
+- `quay::Roof`는 로딩 시 누각 지붕의 삼각형을 4cm 간격으로 샘플링해 처마 안쪽과 기와 바깥쪽의 높이를 구분합니다. `--yang-check`에서 초당 30, 60, 144프레임으로 활공 착지, 처마에서 내려오기, 실내 점프를 시뮬레이션합니다.
+
+## 성문과 장터, 두 대륙의 식생
+
+```powershell
+python Tools/Grove.py "G:\FModel\Export_WutheringWaves\Exports\Client\Content"
+```
+
+- 위 명령은 원본 모델과 텍스처에서 `Content/Grove.mesh`와 `Content/Grove.bc3`을 다시 만듭니다. 이미 변환한 파일로 실행할 때는 원본 폴더가 필요 없습니다. 변환할 때는 아래의 Vista 도구와 같은 환경이 필요합니다. BC3 인코딩은 Pillow 12.3.0으로 확인했습니다.
+- `Source/GroveLand.inl`은 성문 석상과 충돌 영역, 장터 등롱, 나무와 꽃잎을 배치합니다. 상점별 진열은 `VistaLand.inl`에서 조정합니다. 대륙의 나무는 `HighlandWorld.inl`에서 지역과 거리에 따라 선택하며 먼 나무에는 기존 단순 모델을 사용합니다.
+- 정점의 재질 번호 176~199가 1024×1024 BC3 텍스처 배열의 24개 레이어를 가리킵니다. 잎은 작은 밉에서도 면적이 유지되도록 투명도를 보정합니다. 본 화면, 수면 반사, 햇빛 그림자와 비 가림에 같은 잎 모양을 사용합니다.
+
+## 왕성 건축과 산지
+
+사용자가 지정한 로컬 장면 자료에서 건축물·소품 14종과 암석 7종을 골랐습니다. Python에서 NumPy, zstandard, DXT1 인코딩을 지원하는 Pillow가 필요합니다. 이 빌드에서는 Pillow 12.3.0을 사용했습니다. 프로젝트 루트에서 아래 명령으로 재생성합니다.
+
+```powershell
+python Tools/Vista.py "G:\FModel\Export_WutheringWaves\Exports\Client\Content"
+```
+
+- `Tools/Vista.py`는 Aki/Scene 아래 천성 건축물, 공통 암석과 지형 재질을 사용합니다. UEFormat의 첫 번째 사용 가능 LOD에서 센티미터를 미터로 변환합니다. 28바이트 정점 크기를 유지하면서 RGB에 로컬 법선을, 기존 법선 자리에 UV와 높이별 명암을 기록합니다. 재질 번호 128부터 175까지가 `Content/Vista.bc1`의 48개 레이어를 가리킵니다. 원본 복합 재질의 유리와 콘크리트에는 간소화한 대체 재질을 사용합니다.
+- `Source/VistaGPU.inl`은 BC1 밉맵을 D3D12 배열로 올립니다. t4와 s2를 사용하며 물에 비친 건물에도 같은 텍스처를 적용합니다. 모델은 `Content/Vista.mesh`에 79,383개 삼각형으로 저장됩니다. 게임 실행에 원본 내보내기 폴더는 필요하지 않습니다.
+- `Source/VistaLand.inl`은 기존 건물의 지도 표시, 이동 경로, 상호작용 위치를 유지하면서 외관을 교체합니다. 강을 건너는 아치교 윗면은 변환 시 30m 구간의 `floorY` 곡선에 맞춥니다. 일부 상점은 기존 장터 메시에서 과일과 바구니만 추출해 새 판매대 위에 올립니다.
+- `Content/Vista.ridge`에는 절벽 5종을 위에서 내려다본 65×65 높이 격자가 들어 있습니다. `Source/VistaRidges.inl`은 대륙을 불러올 때 각 격자를 기존 지형 위에 한 번씩 적용합니다. 수면과 도로를 보존하며 경사, 충돌, 지도와 활공 착지에 같은 높이를 사용합니다. 지형 변경 후에는 `--highlands-check`의 대륙별 능선 수와 높이 차이를 확인하세요.
+- `--yang-check`는 28~49번 화면에서 낮과 밤의 왕성, 폭포, 아치교, 여관, 성문 석상과 시장 진열을 기록합니다. 석상 받침대와 성문 양쪽 벽의 충돌 및 중앙 통로의 통과 여부도 검사합니다. `--test`는 동료와 탈것의 강 횡단 및 실내 진입, 카메라 충돌을 검사합니다. 로컬 패키지는 사용자 제공 리소스를 포함하므로 외부 배포 전에는 해당 자산의 사용 범위를 확인하세요.
+
+## 운해 대륙 건축물
+
+- `Tools/Gales.py`는 Blender에서 `Tools/MarineKit.py`를 사용해 19개 메시를 만듭니다. `blender --background --factory-startup --python-exit-code 1 --python Tools/Gales.py`로 `Content/Gales.blend`와 `Content/Gales.mesh`를 다시 생성할 수 있습니다. 실행에 필요한 파일은 `.mesh`입니다.
+- `Source/GalesLand.inl`은 연무 왕도 남문과 하늘탑 광장 배치, 길의 높이와 기둥·보 충돌을 담당합니다. `Source/HighlandWorld.inl`은 거리별 누각 모델과 창살, 꽃잎, 조명을 그립니다. 재질 104~107은 꽃송이, 꽃잎, 창호와 기와에 사용합니다.
+- `--capital`은 같은 대륙 기록을 읽어 연무 왕도 남문에서 시작합니다. `--highlands-check`는 별도 기록으로 세 가지 프레임 속도에서 걷기, 승마, 거점 활성화와 빠른 이동을 검증합니다. `Saved/Validation/highlands-208.ppm`은 시작 화면이고 209~232는 남문, 광장, 건물 전면과 공중 시점입니다.
+
+## 두 대륙의 조명
+
+`Source/SkyClock.inl`에서 낮, 노을, 밤, 새벽 사이의 보간과 억새 메시를 생성합니다. 대륙 전용 셰이더 경로에서만 `Scene.cloud`를 이 순서의 가중치로 사용합니다. `HighlandWorld.inl`의 직사광 방향은 풍경, 양양 모델과 그림자 카메라에 공통으로 적용합니다. `Content/Valley.hlsl` 변경 후에는 일반 빌드 과정에서 셰이더를 다시 굽습니다.
+
+`Starfall.exe --highlands-check`가 키보드 입력, 자동 순환, 메뉴 진입 중 시간 정지를 검증합니다. `Saved/Validation/highlands-186.ppm`부터 같은 시점의 조명을 4장씩 확인할 수 있습니다. 186~189는 남풍 언덕, 190~193은 풀밭, 194~197은 수면, 198~201은 적월 해안입니다. 202~203은 밤의 제단과 함선, 204~207은 활공입니다.
+
+## 양양 플레이어 모델
+
+- 이 로컬 빌드의 `Content/Yangyang`은 사용자가 지정한 WutheringWaves 콘텐츠 폴더의 캐릭터와 검, 텍스처 및 동작을 사용합니다. 원본 폴더에 쓰지 않습니다. 외부 배포 시에는 원본 자산에 대한 이용 권한을 확인하세요.
+- 게임 실행에는 변환된 리그와 PNG, HLSL만 필요합니다. 원본 폴더나 Blender 없이 구동됩니다. 리그를 다시 만들 때는 NumPy가 있는 Python 3.10 이상에서 `python Tools/Zephyr.py "G:\Mofura2_WutheringWaves\Content\WutheringWaves"`를 실행합니다.
+- 변환기는 GLB 조인트를 이름으로 Mofura 본 순서에 맞추고 역바인드 행렬, 가중치, 15개 클립을 저장합니다. `Source/ZephyrRig.h`에서 보간과 안장 자세를 계산하고 `Source/ZephyrGPU.inl`과 `Content/Yangyang/Player.hlsl`에서 표면, 윤곽선, 그림자를 그립니다. 이동과 충돌은 기존 게임이 담당합니다. 별도의 외형 설정은 저장하지 않습니다.
+- `Starfall.exe --yang-check`는 저장 기록과 분리해 전신, 확대, 선택 화면, 이동, 승마, 활공, 직업별 공격, 회피, 보스와 조작 전환을 확인합니다. 결과는 `Saved/Validation/Yangyang.log`와 `yangyang-0.ppm`부터 `yangyang-43.ppm`까지 기록합니다.
+
 ## 빌드
 
 Visual Studio 2026의 C++ 데스크톱 개발 도구와 Windows SDK, CMake 4.2 이상, Git이 필요합니다. 첫 구성 시 엔진 의존성을 다운로드합니다.
@@ -140,7 +209,7 @@ python Tools/Starwind.py
 
 - `Tools/Streets.py`는 기존 122개 모델을 내보낸 뒤 별도 난수 시드로 실행합니다. `Valley.h`에서 건물과 그 장식에 동일한 변환 행렬을 적용합니다. 풍차의 장식은 기존 회전축과 각속도를 공유합니다. 건물과 돌다리의 충돌 형상은 바뀌지 않았습니다.
 - 길은 `Content/Valley.hlsl`의 `track`에서 가장 가까운 두 점까지의 거리를 이용해 자연석 사이 틈을 계산합니다. `courses`에서 성벽의 줄눈과 왕성 대로의 가장자리 문양을 계산합니다. 젖은 길에는 기존 화면 공간 반사가 적용됩니다.
-- 왕성 장미창과 기둥은 `roseFront`, 성문은 `archTrim`, 건물은 `joinery0`부터 `joinery2`, `rearWork`입니다. `ledge0`과 `ledge1`은 폭포의 식생, `shingle0`과 `shingle1`은 강가 자갈과 수풀입니다. 원본과 호환되지 않는 메시 파일을 빠르게 식별하도록 로드할 때 모델 이름을 확인합니다.
+- 이전 모델 `roseFront`, `archTrim`, `joinery0`부터 `joinery2`, `rearWork`는 기존 메시 팩에 남아 있습니다. 현재 왕성에서는 `VistaLand.inl`의 외관을 사용합니다. `ledge0`과 `ledge1`은 폭포의 식생, `shingle0`과 `shingle1`은 강가 자갈과 수풀입니다. 원본과 호환되지 않는 메시 파일을 빠르게 식별하도록 로드할 때 모델 이름을 확인합니다.
 - `--test`에서 장소별 구도를 비교할 때 `Saved/Validation/scenic-00.ppm`부터 `scenic-17.ppm`까지 맑은 코스, `wet-00.ppm`부터 `wet-17.ppm`까지 소나기 코스를 사용합니다. 각 장소마다 시작, 중간, 마지막 장면이 기록됩니다.
 
 ## 달숨 정원

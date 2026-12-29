@@ -582,18 +582,6 @@ struct LandscapeTour {
             return;
         }
         g.world.submit(m, scene, t, pilot.active ? &pilot.ship : nullptr, pilot.rotor);
-        // The tour has no gameplay overlay, so it also supplies the entrance
-        // that would otherwise only be submitted alongside interaction markers.
-        if (dist(p, {-4, 0, 110}) < 81) {
-            V foundation = land(-4, 110.11f);
-            m.draw("block", S({4.52f, 5.6f, 1.1f}) * T(foundation + V{0, 2.72f, 0}));
-            m.draw("door1", S(1.32f) * T(land(-4, 109.53f)));
-            m.draw("block", S({4.98f, .23f, 1.51f}) * T(land(-4, 110.09f) + V{0, 5.55f, 0}));
-            for (auto name : {"block", "door1"}) {
-                auto &batch = m.batches.at(name);
-                batch.scenery = unsigned(batch.items.size());
-            }
-        }
         if (skiff.active)
             skiff.draw(m, scene);
         climate.submit(scene, m);

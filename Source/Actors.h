@@ -4,6 +4,24 @@ struct View {
     Adventure &g;
     Meshes &m;
     Scene scene{};
+    bool yangyang = true, fitting = false;
+    float displayTime = 0, displayTurn = 0, displayDistance = 3.25f;
+    void inspectPlayer() {
+        fitting = yangyang = true;
+        displayTime = displayTurn = 0;
+        displayDistance = 3.25f;
+    }
+    void displayPlayer(float w, float h) {
+        m.start();
+        float zoom = sat((3.25f - displayDistance) / 2.31f);
+        V target{0, .80f + .595f * zoom, 0};
+        scene.camera(target - V{0, 0, displayDistance}, target, {}, displayTime, 1, 0, 30.f, w, h);
+        scene.frame.z = -1; // Neutral inspection pass, no outdoor color grading.
+        auto &s = m.posed;
+        s.active = s.preview = s.studio = true;
+        s.clock = displayTime;
+        s.yaw = pi + pi / 9 + displayTurn;
+    }
     float rotation = 0, photoFov = 54;
     bool photo = false, dressing = false, cleanPortrait = false;
     float turntable = 0, framing = 1, studioTime = 0;
@@ -57,8 +75,8 @@ struct View {
         } else if (g.portrait()) {
             V feet = g.speakerPos();
             Look look = g.speakerLook();
-            float size = stature(look.race) * look.scale;
-            focus = feet + V{0, 1.491f * size, 0};
+            float size = look.portraitHeight() / 1.6f;
+            focus = feet + V{0, look.portraitHeight() - .036f, 0};
             float gaze = heading(a.p - feet);
             float span = (2.34f - .12f * smooth(g.talkTime * .54f)) * size;
             V best{};
@@ -74,7 +92,8 @@ struct View {
                     break;
             }
             eye = focus + best * max(.36f, clearance);
-            fov = clamp(2 * atan(.601f * size / max(.36f, clearance)) * 180 / pi - 1.6f * smooth(g.talkTime * .4f),
+            fov = clamp(2 * atan(.52f * size / max(.36f, clearance)) * 180 / pi -
+                            1.6f * smooth(g.talkTime * .4f),
                         26.f, 68.f);
             boom = -1;
             f = flat(focus - eye).unit();
@@ -143,7 +162,7 @@ struct View {
     }
     void actor(V p, float face, int race, int body, int job, V tint, float size, float walk, float moving,
                float attack, bool ride = false, bool glide = false, bool airborne = false, bool ready = false,
-               int outfit = -1, bool talking = false, int steed = -1, bool player = false) {
+               int outfit = -1, bool talking = false, int steed = -1, bool player = false, int model = -1) {
         float t = time();
         bool town = outfit >= 0;
         string_view words = g.merchant ? string_view(g.contact().speech) : string_view(g.quest().line);
@@ -187,6 +206,38 @@ struct View {
                     m.draw("haunch", leg, hide);
                     m.draw("hoof", X(-2 * bend) * T({0, -.52f, -.063f}) * leg, hide);
                 }
+        }
+        if (!player && model >= 0) {
+            float rounded = sat(spoken.roundness), wide = sat((spoken.width - .57f) * 2.3f);
+            V mouth = {spoken.open * (1 - rounded) * (1 - wide), spoken.open * wide * (1 - rounded),
+                       spoken.open * rounded};
+            m.cast.push_back({model, p, face, t + model * .719f, walk, moving, attack, seat,
+                              max(0.f, g.talkTime), ride, armed, talking, mouth});
+            return;
+        }
+        if (player && yangyang && !dressing) {
+            auto &s = m.posed;
+            s.active = true;
+            s.preview = scene.frame.z == 1.f;
+            s.ride = ride;
+            s.glide = glide;
+            s.airborne = airborne;
+            s.running = g.speed > 7.2f;
+            s.foot = p;
+            s.saddle = seat;
+            s.yaw = face;
+            s.clock = t;
+            s.stride = walk;
+            s.travel = moving;
+            s.attack = attack;
+            s.dodge = g.evade;
+            s.hurt = g.flinch;
+            s.combo = g.stance;
+            s.job = job;
+            s.rising = g.vertical;
+            if (glide)
+                m.draw("kite", X(.13f) * Y(face) * T(p + V{0, 1.92f, 0} - dir(face) * .23f), tint);
+            return;
         }
         float scale = size * stature(race);
         Mat root = S(scale) * Y(face) * T(p);
@@ -489,8 +540,8 @@ struct View {
         if (!speaking && (dist(p, scene.pos()) < 1.5f || (!g.portrait() && obscuresPlayer(p, 2)) ||
                           (g.portrait() && dist(p, g.speakerPos()) < 4)))
             return;
-        actor(p, yaw, look.race, look.body, look.job, rgb(look.dye), look.scale, pace, motion, 0, false, false,
-              false, false, look.outfit, speaking);
+        actor(p, yaw, look.race, look.body, look.job, rgb(look.dye), look.scale, pace, motion, 0, false,
+              false, false, false, look.outfit, speaking, -1, false, look.model);
     }
     void trace(const Adventure::Strike &shot, V caster) {
         if (shot.foe < 0)
@@ -574,6 +625,7 @@ struct View {
                                            {2, 0, 1, 0x534378, 1},
                                            {1, 0, 1, 0xbd813a, 0}};
                 auto who = locals[j];
+                who.model = array<int, 4>{10, 16, 6, 19}[j];
                 bool speaks = j < 2 && r.listening();
                 if (j > 0 && g.alliesCount() >= j)
                     who = questLook(array<int, 4>{0, 2, 6, 7}[j]);
@@ -627,11 +679,8 @@ struct View {
             else
                 sanctumWorld();
         } else
-            g.world.submit(m, scene, t);
+            g.world.submit(m, scene, t, nullptr, 0, a.quest);
         if (!creation && !g.trial.active) {
-            m.draw("block", S({4.52f, 5.6f, 1.1f}) * T(land(-4, 110.11f) + V{0, 2.72f, 0}));
-            m.draw("door1", S(1.32f) * T(land(-4, 109.53f)));
-            m.draw("block", S({4.98f, .23f, 1.51f}) * T(land(-4, 110.09f) + V{0, 5.55f, 0}));
             for (auto h : {Hall::Inn, Hall::Observatory}) {
                 V p = entrance(h);
                 if (dist(p, a.p) > 36 || g.portrait())
@@ -671,7 +720,8 @@ struct View {
             if (a.whale && !dressing)
                 cetacean(land(0, 0) + V{1.003f + .072f * sin(.97f * t), 1.98f + .064f * sin(2.1f * t), .112f},
                          -2.19f + .14f * sin(t), .51f);
-            actor(land(0, 0) + V{0, .29f, 0}, dressing ? pi + turntable : pi - .32f + rotation, a.race, a.body,
+            actor(land(0, 0) + V{0, .29f, 0},
+                  dressing ? pi + turntable : pi + (yangyang ? pi / 9 : -.32f) + rotation, a.race, a.body,
                   a.job, rgb(dyes[a.dye]), 1, 0, 0, 0, false, false, false, !dressing, -1, false, -1, true);
             for (int i = 0; i < 3; i++)
                 m.draw("fxring", S(.83f + .14f * i) * T(land(0, 0) + V{0, .293f, 0}), rgb(0xffd779), .5f);
@@ -689,7 +739,7 @@ struct View {
                     continue;
                 }
                 actor(f.p, f.yaw, (k + 2) % 5, k == 0, k, rgb(dyes[k + 1]), .95f, f.pace, f.stride, f.atk,
-                      f.mounted, false, false, g.rest > 0, -1, false, (a.mount + k + 1) % 6);
+                      f.mounted, false, false, g.rest > 0, -1, false, (a.mount + k + 1) % 6, false, k);
             }
             for (int i = 0; i < int(quests.size()); i++) {
                 auto &q = quests[i];
@@ -699,7 +749,7 @@ struct View {
                     resident(q.pos, questLook(i), g.portrait() && !g.merchant && i == a.quest,
                              heading(a.p - q.pos));
                 }
-                if (!g.portrait() && i == a.quest && q.kind != Boss && q.kind != Hunt) {
+                if (!g.portrait() && i == a.quest && i != 8 && q.kind != Boss && q.kind != Hunt) {
                     V p = q.pos + V{0, .14f, 0};
                     V col = rgb(q.kind == Talk ? 0xffc545 : 0x48ebff);
                     float radius = q.kind == Talk ? 1.09f : 1.7f;

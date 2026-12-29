@@ -13,8 +13,8 @@ void openRange(fs::path path) {
     auto &l = trek.log;
     hero.p = l.where;
     face = yaw = l.yaw;
-    pitch = .18f;
-    zoom = 8.15f;
+    pitch = .076f;
+    zoom = 5.92f;
     clock = 1;
     riding = glide = running = false;
     grounded = true;
@@ -42,6 +42,21 @@ void openRange(fs::path path) {
         trek.say("금빛 표식에서 F로 유물 획득   ·   M 지도에서 적월로 이동", 6);
     }
     sound.play("glide", .38f);
+}
+// An optional starting point. Activation, travel and rewards still use normal site rules.
+void approachCapital() {
+    V hub = continent.sites[10].p;
+    hero.p = continent.ground(hub.x, hub.z - 51);
+    face = yaw = 0;
+    pitch = -.236f;
+    zoom = 6.19f;
+    trek.region = 1;
+    trek.sky.set(1);
+    trek.regionTime = 2;
+    if (trek.log.fresh)
+        trek.log.marked = false;
+    trek.say(trek.log.found[10] ? "연무 왕도   ·   남문" : "남문을 지나 하늘탑 가까이에서 F로 거점을 여세요",
+             5);
 }
 void rangeSave() {
     if (!trek.active)
@@ -236,6 +251,7 @@ void rangeTick(float dt, upland::Input c) {
     if (r.pause || r.map || r.help)
         return;
     clock += dt;
+    r.sky.tick(dt);
     if (r.fleet.aboard) {
         fleetTick(dt, c);
         return;

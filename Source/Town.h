@@ -7,6 +7,12 @@ struct Look {
     unsigned dye;
     int outfit = -1;
     float scale = .97f;
+    int model = 3;
+    float portraitHeight() const {
+        if (model < 3)
+            return array<float, 3>{1.51f, 1.419f, 1.36f}[model] * 1.16f;
+        return (model < 14 ? 1.36f : model < 23 ? 1.406f : 1.51f) * 1.115f;
+    }
 };
 inline float stature(int race) {
     return array<float, 5>{1, 1.036f, .86f, 1.092f, .94f}[race];
@@ -14,19 +20,19 @@ inline float stature(int race) {
 inline Look questLook(int i) {
     switch (i) {
     case 0:
-        return {0, 0, 1, 0x277a84, 2};
+        return {0, 0, 1, 0x277a84, 2, .97f, 3};
     case 2:
-        return {2, 1, 0, 0xab2837, -1, .95f};
+        return {2, 1, 0, 0xab2837, -1, .95f, 0};
     case 3:
-        return {4, 0, 1, 0xb25034, 0};
+        return {4, 0, 1, 0xb25034, 0, .97f, 5};
     case 6:
-        return {3, 0, 1, 0x186653, -1, .95f};
+        return {3, 0, 1, 0x186653, -1, .95f, 1};
     case 7:
-        return {4, 0, 2, 0x643a8e, -1, .95f};
+        return {4, 0, 2, 0x643a8e, -1, .95f, 2};
     case 14:
-        return {3, 1, 0, 0x274989};
+        return {3, 1, 0, 0x274989, -1, .97f, 24};
     default:
-        return {1, 0, 1, 0x825492, 2};
+        return {1, 0, 1, 0x825492, 2, .97f, 11};
     }
 }
 struct Contact {
@@ -36,19 +42,19 @@ struct Contact {
 };
 inline const array<Contact, 3> contacts{
     {{land(3.04f, 17),
-      {0, 1, 0, 0xa74234, 0},
+      {0, 1, 0, 0xa74234, 0, .97f, 14},
       "제빵사 도담",
       "도담의 가판대 찾기",
       "오늘 밤 왕성에서 별맞이 잔치가 열려요.\n풍차의 린에게 이 밀가루 주문서를 전해 주시겠어요?",
       "주문서 받기"},
      {land(-25.5f, 14.7f),
-      {4, 0, 0, 0x36795c, 1},
+      {4, 0, 0, 0x36795c, 1, .97f, 8},
       "방앗간지기 린",
       "린에게 주문서 전달",
       "이른 새벽에 빻아 둔 밀가루예요. 아직 따뜻하죠?\n왕성 시장의 미르에게 부탁할게요.",
       "밀가루 받기"},
      {land(-6.26f, 92),
-      {1, 0, 0, 0x694699, 2},
+      {1, 0, 0, 0x694699, 2, .97f, 4},
       "왕실 요리사 미르",
       "미르에게 밀가루 배달",
       "마침 오븐이 달아올랐어요. 덕분에 잔치를 열겠군요!\n배달료 90골드와 갓 구운 별빵 세 개를 받아 주세요.",
@@ -80,6 +86,10 @@ struct Town {
                 a.p = stops[k];
                 a.look = {
                     i % 5, (i / 3) % 2, i % 3, cloth[(i * 5) % 7], (i + i / 4) % 3, .88f + .028f * ((i * 7) % 5)};
+                // Keep market residents distinct from the shopkeepers on the same street.
+                constexpr array<int, 20> faces = {15, 6, 16, 7, 17, 10, 18, 12, 19, 13,
+                                                  20, 9, 21, 5, 14, 22, 3,  23, 8,  6};
+                a.look.model = faces.at(i);
                 a.yaw = heading(stops[a.next] - a.p);
                 a.wait = .31f * ((i * 13) % 9);
                 a.speed = 1.02f + .117f * ((i * 11) % 6);

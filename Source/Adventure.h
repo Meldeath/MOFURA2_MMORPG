@@ -478,6 +478,10 @@ struct Adventure : JourneyState {
             return "아스텔 왕성";
         if (p.x > 58 && p.z > 53)
             return "황혼의 제단";
+        if (abs(p.x - quay::x) < quay::half + .23f && abs(p.z - quay::z) < quay::half + .23f)
+            return "물안개정";
+        if (reed::atWatch(p.x, p.z))
+            return "동쪽 초소";
         if (p.x > 37 && p.z > 39)
             return "별안개 폭포";
         if (p.x > 37)
@@ -610,6 +614,28 @@ struct Adventure : JourneyState {
         health = float(maxHP());
         resetParty();
         return true;
+    }
+    // Separate from all three campaign slots. Only the first visit starts on the bridge.
+    void openEastWatch(const fs::path &record, bool resume) {
+        file = record;
+        if (resume) {
+            check(load(), "Cannot load EastWatch.json. The original file was left intact.");
+            yaw = done() ? pi * .5f : heading(quest().pos - hero.p);
+        } else {
+            hero = Profile{};
+            hero.quest = 7;
+            hero.xp = 7 * 84 + 3 * 14;
+            hero.coins = 7 * 26 + 3 * 7;
+            hero.potions++;
+            hero.p = land(35.37f, 32);
+            yaw = pi * .5f;
+        }
+        face = yaw;
+        pitch = !resume || (hero.quest == 7 && hero.p.x < 41) ? -.093f : .13f;
+        zoom = 6.18f;
+        health = float(maxHP());
+        resetParty();
+        say("동쪽 초소  ·  별도 여정");
     }
     void complete() {
         if (done())
@@ -1579,20 +1605,28 @@ struct Adventure : JourneyState {
                 move = flat(enemies.back().home + relative.unit() * 12.6f - hero.p);
         }
         hero.p = world.move(hero.p, move);
+        auto airSpeed = [&]() { return max(glide ? -2.27f : -32.f, vertical - dt * (glide ? 12.f : 20.f)); };
+        auto cover = quay::coverAt(from).contact(from, hero.p, riding, grounded, vertical,
+                                                 grounded ? 0 : airSpeed() * dt);
         float travelled = dist(hero.p, from);
-        float h = floorY(hero.p.x, hero.p.z);
+        float h = cover.top > 0 ? cover.top : floorY(hero.p.x, hero.p.z);
         if (!grounded) {
-            vertical = max(glide ? -2.27f : -32.f, vertical - dt * (glide ? 12.f : 20.f));
+            vertical = airSpeed();
             hero.p.y += vertical * dt;
+            float limit = cover.underside - (riding ? 2.46f : 1.74f);
+            if (cover.underside < 100 && hero.p.y > limit) {
+                vertical = min(vertical, 0.f);
+                hero.p.y = max(h, limit);
+            }
             // Divert a descending glider to the nearest open edge of a roof.
-            if (world.blocked(hero.p)) {
+            if (cover.top == 0 && world.blocked(hero.p)) {
                 V edge = nav.snap(world, hero.p);
                 hero.p.x = edge.x;
                 hero.p.z = edge.z;
                 h = edge.y;
             }
             if (hero.p.y <= h) {
-                if (h >= 0 && !world.walkable(land(hero.p.x, hero.p.z))) {
+                if (cover.top == 0 && h >= 0 && !world.walkable(land(hero.p.x, hero.p.z))) {
                     hero.p = nav.snap(world, hero.p);
                     h = hero.p.y;
                 }

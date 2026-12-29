@@ -2,6 +2,8 @@
 #include "Basin.h"
 #include "Belfry.h"
 #include "Airship.h"
+#include "Quay.h"
+#include "Reed.h"
 
 float river(float z) {
     return 26 + 4.8f * sin(z * .083f);
@@ -9,7 +11,7 @@ float river(float z) {
 float road(float z) {
     return -2.45f * sin(z * .095f) - smooth((z - 46) / 29) * 4;
 }
-float field(float x, float z) {
+float valleyGround(float x, float z) {
     float d = abs(x - river(z));
     float pond = sq((x - 32) / 14) + sq((z - 55) / 12);
     float valley =
@@ -23,9 +25,14 @@ float field(float x, float z) {
     h = lerp(-1.2f, h, smooth((d - 4.45f) / 5.7f) * smooth((pond - .54f) / .8f));
     float ring = sqrt(sq(x - 72) + sq(z - 69));
     h = lerp(8.45f, h, smooth((ring - 14) / 9));
-    return aerie::elevation(x, z, lunar::elevation(x, z, h));
+    return aerie::elevation(x, z, lunar::elevation(x, z, quay::bank(x, z, h)));
+}
+float field(float x, float z) {
+    return reed::ground(x, z, valleyGround(x, z));
 }
 float floorY(float x, float z) {
+    if (float y = quay::surface(x, z); y > 0)
+        return y;
     if (abs(z - 32) < 3.27f && abs(x - 28) < 15.2f)
         return 2.39f + 1.39f * max(0.f, 1 - sq((x - 28) / 15));
     return field(x, z);
@@ -41,6 +48,10 @@ float originalRoad(float x, float z) {
     return r;
 }
 float pathWidth(float x, float z) {
+    if (x >= 38 && x <= 58)
+        return min(originalRoad(x, z), reed::path(x, z));
+    if (x >= 0 && x <= quay::east && abs(z - quay::z) < 4.3f)
+        return min(originalRoad(x, z), quay::path(x, z));
     if (x > 58)
         return min(originalRoad(x, z), aerie::roadEdge(x, z));
     return x < -30 ? min(originalRoad(x, z), lunar::path(x, z)) : originalRoad(x, z);
@@ -93,8 +104,13 @@ struct Valley {
     }
     void solid(V p, float w, float d, float high = 7.8f) { solids.push_back({p, w, d, high}); }
     bool blocked(V p, float pad = .3f) const {
-        if (p.y > 14.7f && p.y < 18.9f && abs(p.z - 75) < 1.44f && abs(p.x + 4) < 5)
-            return true;
+        // The narrow gold ring is centred at the measured inner radius of vRound.
+        if (abs(p.x + 4) < 5 && p.y > 7.5f && p.y < 24.5f) {
+            if (abs(p.z - 75.02f) < .14f + pad && sq(abs(p.x + 4) + pad) + sq(p.y - 11.2f) > sq(3.05f))
+                return true;
+            if (p.y > 14.35f && p.z > 73.6f - pad && p.z < 77.52f + pad)
+                return true;
+        }
         for (auto &s : solids)
             if (abs(p.x - s.p.x) < s.w + pad && abs(p.z - s.p.z) < s.d + pad && p.y < s.p.y + s.high)
                 return true;
@@ -127,7 +143,7 @@ struct Valley {
         int n = max(1, int(ceil((b - a).length() / .29f)));
         for (int i = 1; i < n; i++) {
             V p = mix(a, b, float(i) / n);
-            if (blocked(p, .04f) || p.y < floorY(p.x, p.z))
+            if (blocked(p, .04f) || quay::overhead(p, .04f) || p.y < floorY(p.x, p.z))
                 return false;
         }
         return true;
@@ -137,7 +153,7 @@ struct Valley {
     float cameraLimit(V focus, V backwards, float radius) const {
         auto free = [&](float d) {
             V p = focus + backwards * d;
-            return !blocked(p, .19f) && p.y > floorY(p.x, p.z) + .23f &&
+            return !blocked(p, .19f) && !quay::overhead(p, .19f) && p.y > floorY(p.x, p.z) + .23f &&
                    !(onParapet(p, .16f) && p.y < floorY(p.x, 32) + 1.02f);
         };
         float safe = 0;
@@ -168,7 +184,8 @@ struct Valley {
                     t.z += dx.z;
                 else
                     t.x += dx.x;
-                if (t.y > 12.75f && t.y < 18.8f && abs(t.z - 75) < 1.42f && abs(t.x + 4) < 5)
+                if (t.y > 11 && abs(t.z - 75) < 2.7f && abs(t.x + 4) < 5 &&
+                    blocked(t + V{0, 1.62f, 0}))
                     continue;
                 if (t.x < -64 || t.x > 94 || t.z < -38 || t.z > 131 || blocked(t))
                     continue;
@@ -272,20 +289,20 @@ struct Valley {
                 }
         }
         m.add("falls", v);
+        // The imported bridge follows floorY along its full span. Retain the piers below the deck.
+        put("vBridge", {28, 2.39f, 32}, {1, 1, 1}, pi * .5f);
         for (int i = 0; i < 30; i++) {
             float x = 13.5f + i, y = floorY(x, 32);
-            put("block", {x, y - .245f, 32}, {1.01f, .48f, 6.2f});
-            for (float s : {-1, 1}) {
-                put("block", {x, y + .29f, 32 + 2.99f * s}, {1, .66f, .34f});
-                put("block", {x, y + .65f, 32 + 2.99f * s}, {1, .13f, .46f});
-                if (i % 6 == 0) {
-                    put("block", {x, y + .32f, 32 + 2.99f * s}, {.68f, 1.14f, .68f});
-                    put("lamp", {x, y + .86f, 32 + 2.99f * s}, {.7f, .7f, .7f});
-                }
-            }
             if (i % 6 < 2)
                 put("block", {x, .42f, 32}, {1, y + .75f, 6.04f});
         }
+        for (float x : {13.61f, 42.39f})
+            for (float side : {-1.f, 1.f}) {
+                V base{x, floorY(x, 32), 32 + side * 3.02f};
+                put("block", base + V{0, .21f, 0}, {.53f, .94f, .51f});
+                put("wood", base + V{0, .68f, 0}, {.59f, .13f, .56f});
+                put("lamp", base + V{0, .73f, 0}, {.71f, .71f, .71f});
+            }
         // Distant serrated ridgeline with snowcaps.
         auto peak = [&](float a, float d, float h, float r) {
             V o = dir(a) * d + V{0, -9, 38};
@@ -382,9 +399,8 @@ struct Valley {
             tower(-4 + s * 8, 109, 1.2f, 1);
             tower(-4 + s * 14, 119, 1.37f, 0);
         }
-        put("block", {-4, 16.8f, 75}, {10, 3.72f, 2.5f});
         tower(-4, 117, 1.93f, 1);
-        put("block", {-4, 18, 118}, {28, 22, 13});
+        put("block", {-4, 17.8f, 118}, {26.2f, 20.75f, 12.9f});
         solid({-4, 12, 118}, 14, 6.5f);
         for (int i = 0; i < 6; i++)
             for (float s : {-1, 1})
@@ -421,10 +437,11 @@ struct Valley {
         for (int i = 0; i < 940; i++) {
             float x = random(-84, 106), z = random(-34, 141);
             auto p = land(x, z);
-            if (originalRoad(x, z) < 3 || (p.y < 1 && !lunar::reserve(x, z)) || blocked(p, 2) ||
-                dist(p, {72, 0, 69}) < 14 || dist(p, {0, 0, 0}) < 12 || dist(p, {55, 0, 34}) < 10 ||
-                dist(p, {43, 0, 49}) < 12 || dist(p, {58, 0, 52}) < 6 || dist(p, {-26, 0, 24}) < 8 ||
-                dist(p, {-18, 0, 32}) < 4 || dist(p, {46, 0, 32}) < 6 || dist(p, {54, 0, 46}) < 8)
+            if (originalRoad(x, z) < 3 || (valleyGround(x, z) < 1 && !lunar::reserve(x, z)) ||
+                blocked(p, 2) || dist(p, {72, 0, 69}) < 14 || dist(p, {0, 0, 0}) < 12 ||
+                dist(p, {55, 0, 34}) < 10 || dist(p, {43, 0, 49}) < 12 || dist(p, {58, 0, 52}) < 6 ||
+                dist(p, {-26, 0, 24}) < 8 || dist(p, {-18, 0, 32}) < 4 || dist(p, {46, 0, 32}) < 6 ||
+                dist(p, {54, 0, 46}) < 8)
                 continue;
             if (x > -34 && x < 18 && z < 121 && z > -7 && random(0, 1) < .82f)
                 continue;
@@ -433,7 +450,7 @@ struct Valley {
             unsigned colors[] = {0x77a741, 0xa0b643, 0x548652, 0x418058, 0xfabe39, 0xf69526};
             put(pine ? "pine" : "oak", p, {r, r * random(.91f, 1.31f), r}, random(0, tau),
                 pine ? rgb(0xb7e1d4) : rgb(colors[rng() % 6]));
-            if (lunar::reserve(x, z) || aerie::reserve(x, z)) {
+            if (lunar::reserve(x, z) || aerie::reserve(x, z) || quay::reserve(x, z) || reed::reserve(x, z)) {
                 props.pop_back();
                 continue;
             }
@@ -448,13 +465,14 @@ struct Valley {
             if (i < 500)
                 x = river(z) + (rng() % 2 ? 1 : -1) * random(5, 8);
             V p = land(x, z);
-            if (dist(p, {72, 0, 69}) < 12 || originalRoad(x, z) < .48f || (p.y < -.5f && !lunar::reserve(x, z)))
+            if (dist(p, {72, 0, 69}) < 12 || originalRoad(x, z) < .48f ||
+                (valleyGround(x, z) < -.5f && !lunar::reserve(x, z)))
                 continue;
             float r = random(.07f, .66f);
             float light = random(.61f, 1);
             if (lunar::reserve(x, z) || aerie::reserve(x, z))
                 continue;
-            if (abs(z - 32) > 3.82f || abs(x - 28) > 15.7f)
+            if (!quay::reserve(x, z) && !reed::reserve(x, z) && (abs(z - 32) > 3.82f || abs(x - 28) > 15.7f))
                 put("rock", p, {r * 1.27f, r * .73f, r}, x, rgb(0xb2aba0) * light);
         }
         for (int i = 0; i < 33; i++)
@@ -494,11 +512,11 @@ struct Valley {
                         p.size = p.size * .34f;
         }
         put("gatehouse", {-4, 12.42f, 75});
-        for (float z : {9.f, 20.3f, 28.f, 46.f}) {
+        for (float z : {9.f, 20.3f, 28.f, 42.25f}) {
             float x = road(z);
             put("festoon0", land(x, z) + V{0, 4.31f, 0}, {1.052f, 1, 1}, .09f * sin(z));
         }
-        for (int k = 0; k < 5; k++) {
+        for (int k : {0, 2, 4}) {
             float z = 79.84f + k * 6.15f;
             float lift = k == 2 ? 1.47f : 1.f;
             V anchor = land(-4, z) + V{0, (4.48f + .21f * cos(float(k))) * lift, 0};
@@ -544,7 +562,11 @@ struct Valley {
             check(m.batches.contains(model), format("Missing exterior {} in Content/Lumen.mesh", model));
         // Decorative dressing uses a separate random sequence. No change to the
         // collision surface, scatter seeds used by the village, or NPC pathing.
-        put("archTrim", {-4, 12.42f, 75});
+        for (float side : {-1.f, 1.f}) {
+            for (float z : {80.3f, 96.2f})
+                put("gBloom", land(-4 + side * 6.15f, z + 1.54f * side), {.658f, 1.34f, .764f}, side * z);
+            put("gBloom", land(-4 + side * 5.86f, 105.62f), {.72f, 1.47f, .72f}, side);
+        }
         put("roseFront", {-4, 8.8f, 110.205f});
         // Broken terraces of slate and greenery along the waterfall shoulders.
         for (float side : {-1.f, 1.f}) {
@@ -596,6 +618,10 @@ struct Valley {
             for (float side : {-1.f, 1.f})
                 solid(p + dir(yaw + pi * .5f) * (2.978f * side), .57f, .57f, 6.4f);
         }
+        landscapeGate();
+        quay::roof.build(m);
+        landing();
+        eastWatch(m);
         // Reusable blade patches, with individual clumps scattered across the ground.
         for (int k = 0; k < 4; k++) {
             for (int j = 0; j < 37; j++) {
@@ -639,7 +665,7 @@ struct Valley {
         m.batches["fxball"] = m.batches.at("spark");
         m.batches["fxbar"] = m.batches.at("dye");
     }
-    void leaves(Meshes &m, const Prop &tree, V eye, float t) {
+    void leaves(Meshes &m, const Prop &tree, V eye, float t) const {
         // A blade hangs briefly at the edge of the canopy, drifts in a gust,
         // then settles. Use its own clock to freeze the landing point.
         for (int j = 0; j < 19; j++) {
@@ -665,10 +691,17 @@ struct Valley {
                    j % 3 ? rgb(0xffac27) : rgb(0xf66a14));
         }
     }
-    void submit(Meshes &m, const Scene &scene, float t, const aerie::Flight *control = nullptr, float rotor = 0) {
+#include "VistaLand.inl"
+#include "GroveLand.inl"
+#include "QuayLand.inl"
+#include "ReedLand.inl"
+    void submit(Meshes &m, const Scene &scene, float t, const aerie::Flight *control = nullptr,
+                float rotor = 0, int quest = -1) {
         V eye = scene.pos();
         for (string key : {"mountains", "land", "falls"})
             m.draw(key, S(1));
+        ridges(m, scene);
+        waterfallSeal(m, scene, t, quest);
         // A conservative frustum check avoids a second landscape pass on dry streets.
         V right{scene.right.x, scene.right.y, scene.right.z}, up{scene.up.x, scene.up.y, scene.up.z};
         for (int z = -152; z <= 154; z += 6) {
@@ -688,7 +721,7 @@ struct Valley {
             V a = scene.forward();
             float f = dot(p.pos - eye, a);
             if ((p.key == "oak" || p.key == "pine" || p.key == "rock" || p.key == "crystal" ||
-                 p.key == "banner") &&
+                 p.key == "banner" || p.key == "gBloom") &&
                 f < 7 && f > -5 &&
                 dist(p.pos, eye + a * f) < (p.key == "oak"    ? 4.15f
                                             : p.key == "pine" ? 2.66f
@@ -696,6 +729,17 @@ struct Valley {
                 continue;
             if (d > 178 || (d > 38 && dot(p.pos - eye, scene.forward()) < -23))
                 continue;
+            if (f < .94f && (p.key == "grvBell" || p.key == "grvLamp" || p.key == "grvDrops") && d < 1.45f)
+                continue;
+            // Don't let a close trail lamp cover the party while turning towards the seal.
+            if (d < 3.1f && f > -.48f &&
+                (p.key == "grvBeacon" || p.key == "grvPearl" || p.key == "grvSilk")) {
+                V ray = eye + a * f;
+                float height = p.key == "grvBeacon" ? .655f : -1.19f;
+                float dy = (ray.y - p.pos.y) / (height * p.size.y);
+                if (dist(p.pos, ray) < .56f && dy > -.48f && dy < 1.54f)
+                    continue;
+            }
             if (p.key == "wheat" && d > 53)
                 continue;
             if ((p.key == "rushes" || p.key == "lotus") && d > 52)
@@ -707,39 +751,15 @@ struct Valley {
             if (p.key.starts_with("ledge") && (d > 72 || f < -8))
                 continue;
             Mat model = S(p.size) * Y(p.yaw) * T(p.pos);
+            if (gardenProp(m, p, model, scene, d, f, t) || exterior(m, p, model, d, f))
+                continue;
             m.draw(p.key == "oak" ? (d < 29 ? "oak0" : "oak1") : p.key, model, p.color);
-            if (p.key == "oak" && p.color.x > .85f && d < 33 && f > -7 && scene.frame.z == 0)
-                leaves(m, p, eye, t);
             if (f >= -13 && d < 58) {
-                if (p.key == "pine")
-                    m.draw("firTips", model);
                 if (p.key == "mill")
                     m.draw("millTrim", model);
-                if (p.key.starts_with("inn")) {
-                    m.draw("rearWork", model);
-                    float cs = cos(p.yaw), sn = sin(p.yaw);
-                    V flue = p.pos + V{cs * 2.34f - sn * 1.73f, 9.91f, -sn * 2.34f - cs * 1.73f} * p.size.x;
-                    for (int k = 0; k < 13; k++) {
-                        float drift = fmodf(.16f * t + k / 13.f + .5f + .43f * cos(p.pos.z), 1.f);
-                        float sway = t * .94f + drift * 5 + p.pos.x;
-                        V puff = flue + V{drift * (1.843f + .413f * cos(sway)), drift * 4.65f, .31f * sin(sway)};
-                        m.draw("fxmist", S(.58f + .92f * drift) * T(puff), rgb(0xa0adbd),
-                               (.013f + .049f * scene.sun.w) * smooth(8 * drift) * (1 - drift));
-                    }
-                }
-                if (p.key == "inn0")
-                    m.draw("joinery0", model);
-                if (p.key == "inn1")
-                    m.draw("joinery1", model);
-                if (p.key == "inn2")
-                    m.draw("joinery2", model);
                 if (p.key == "viaduct")
                     m.draw("bridgeIvy", model);
-                if (p.key == "wall")
-                    m.draw("wallGarden", model);
             }
-            if (f >= -16 && d < 89 && (p.key == "tower0" || p.key == "tower1"))
-                m.draw(p.key == "tower0" ? "balcony0" : "balcony1", model);
         }
         for (V p : mills) {
             Mat rotor = Z(t * .38f) * T(p + V{0, 7.6f, 4.07f});
@@ -765,7 +785,8 @@ struct Valley {
                     if (sq(xx - 72) + sq(zz - 69) < 136 ||
                         min(pathWidth(xx, zz), innWalk(xx, zz)) < .21f + seed * .35f || field(xx, zz) < .32f)
                         continue;
-                    if (abs(zz - 32) < 3.6f && abs(xx - 28) < 15.5f)
+                    if (quay::reserve(xx, zz) || reed::reserve(xx, zz) ||
+                        (abs(zz - 32) < 3.6f && abs(xx - 28) < 15.5f))
                         continue;
                     V p = land(xx, zz);
                     if (dot(p - eye, scene.forward()) < -1)
@@ -773,9 +794,23 @@ struct Valley {
                     if ((xx < -32 && lunar::reach(xx, zz) < 14.85f) || (xx > 64 && aerie::radius(xx, zz) < 10.24f))
                         continue;
                     bool flower = seed < .072f + .065f * sin(xx * 1.36f + zz * .65f);
-                    float h = (.56f + .75f * a) * sat((34 - sqrt(d2)) * .25f);
+                    // Soften near-camera blades on uphill approaches and low-angle shots.
+                    float h =
+                        (.54f + .71f * a) * sat((34 - sqrt(d2)) * .25f) * smooth((sqrt(d2) - .64f) / 2.33f);
+                    if (h < .01f)
+                        continue;
+                    if (flower && d2 < 625 && j == 0 && seed < .078f) {
+                        float scale = (.62f + .42f * a) * smooth((25 - sqrt(d2)) / 6);
+                        if (scale > .08f)
+                            m.draw(a < .46f  ? "grvStars"
+                                   : a < .8f ? "grvLily"
+                                             : "grvSpray",
+                                   S(scale) * Y(a * tau) * T(p));
+                        continue;
+                    }
                     m.draw(flower ? "flower" + to_string(int(a * 3) % 3) : "grass" + to_string(j % 4),
-                           S({1, h, 1}) * Y(a * 6.28f) * T(p), flower ? V{1, 1, 1} : meadow(xx, zz) * 1.22f);
+                           S({1, h, 1}) * Y(a * 6.28f) * T(p),
+                           flower ? V{1, 1, 1} : mix(meadow(xx, zz), rgb(0x589d6b), .38f) * 1.11f);
                 }
             }
         }
@@ -793,7 +828,9 @@ struct Valley {
         for (V lamp : lamps) {
             if (dist(lamp, eye) > 46)
                 continue;
-            m.draw("fxmist", S(1.65f) * T(lamp), rgb(0xffa647), .38f * (1.13f - scene.sun.w));
+            bool hanging = abs(lamp.x - quay::x) < quay::half && abs(lamp.z - quay::z) < quay::half;
+            float glow = (hanging ? .14f : .38f) * (1.13f - scene.sun.w);
+            m.draw("fxmist", S(hanging ? .78f : 1.65f) * T(lamp), rgb(0xffa647), glow);
         }
         for (auto &[key, b] : m.batches)
             b.scenery = unsigned(b.items.size());

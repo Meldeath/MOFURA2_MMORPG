@@ -287,6 +287,7 @@ struct Interface {
                 view.cleanPortrait = false;
                 return;
             }
+            view.yangyang = false;
             g.hero.style = view.preview;
             if (mode == Mode::Game)
                 g.save();
@@ -439,7 +440,7 @@ struct Interface {
         d->PushClipRect(pt(cx - 194, h - 199), pt(cx + 194, h - 151), true);
         text(cx, h - 190, format("{}   ·   Lv. {}   {}", a.name, g.level(), jobs[a.job]), 20, pale, .5f, bold);
         d->PopClipRect();
-        if (button(x + 1, y + 461, 346, 54, "F2     외모 꾸미기")) {
+        if (button(x + 1, y + 461, 346, 54, view.yangyang ? "F2     기존 외모 편집" : "F2     외모 꾸미기")) {
             editStyle();
             return;
         }
@@ -458,7 +459,7 @@ struct Interface {
         if (button(cx - 190, h - 130, 380, 56, format("Enter     {}번 여정 이어하기", selected + 1), false, true))
             enter(true);
         else
-            text(cx, h - 52, "1 ~ 3   여정 선택       드래그   회전", 17, pale, .5f);
+            text(cx, h - 52, "1 ~ 3   여정 선택     드래그   회전     Ctrl + Y   외형 전환", 17, pale, .5f);
     }
     void create() {
         auto &a = g.hero;
@@ -469,6 +470,9 @@ struct Interface {
         ornament(cx, 95, 131);
         text(cx, 108, "바 람 의   서 약", 21, pale, .5f, bold);
         if (reviewing) {
+            if (!replace &&
+                button(x + 1, y - 69, 346, 49, view.yangyang ? "Y    양양 전신 보기" : "Y    양양으로 전환"))
+                view.inspectPlayer();
             records(x, b, y);
             return;
         }
@@ -476,19 +480,36 @@ struct Interface {
             showRecord(true);
             return;
         }
-        if (!replace && button(x + 1, y - 72, 346, 52, "F2     외모 꾸미기")) {
+        if (!replace && !view.yangyang && button(x + 183, y - 72, 164, 52, "Y   양양 보기")) {
+            view.inspectPlayer();
+            return;
+        }
+        if (!replace && button(x + 1, y - 72, view.yangyang ? 346 : 170, 52,
+                               view.yangyang ? "F2     기존 외모 편집" : "F2   외모 꾸미기")) {
             editStyle();
             return;
         }
         panel(x, y, 348, 442);
-        text(x + 174, y + 23, "여행자의 혈통", 24, gold, .5f, bold);
-        ornament(x + 174, y + 66, 139);
-        for (int i = 0; i < 5; i++)
-            if (button(x + 24, y + 89 + i * 51, 300, 42, races[i], a.race == i))
-                a.race = i;
-        for (int i = 0; i < 2; i++)
-            if (button(x + 24 + i * 155, y + 366, 145, 48, i ? "체형  B" : "체형  A", a.body == i))
-                a.body = i;
+        if (view.yangyang) {
+            text(x + 174, y + 28, "양양", 32, gold, .5f, bold);
+            ornament(x + 174, y + 90, 139);
+            text(x + 174, y + 117, "플레이어 외형", 20, ice, .5f, bold);
+            text(x + 174, y + 165, "전투 특성과 기존 기록은 유지됩니다", 17, pale, .5f);
+            if (button(x + 24, y + 225, 300, 54, "Y    전신 보기", false, true))
+                view.inspectPlayer();
+            if (button(x + 24, y + 293, 300, 49, "기존 캐릭터로 전환"))
+                view.yangyang = false;
+            text(x + 174, y + 376, "Ctrl + Y    외형 전환", 16, pale, .5f);
+        } else {
+            text(x + 174, y + 23, "여행자의 혈통", 24, gold, .5f, bold);
+            ornament(x + 174, y + 66, 139);
+            for (int i = 0; i < 5; i++)
+                if (button(x + 24, y + 89 + i * 51, 300, 42, races[i], a.race == i))
+                    a.race = i;
+            for (int i = 0; i < 2; i++)
+                if (button(x + 24 + i * 155, y + 366, 145, 48, i ? "체형  B" : "체형  A", a.body == i))
+                    a.body = i;
+        }
         panel(b, y, 348, 442);
         text(b + 174, y + 23, "전투 특성", 24, gold, .5f, bold);
         ornament(b + 174, y + 66, 138);
@@ -503,7 +524,7 @@ struct Interface {
                               "활로 빠르게 연속 공격합니다."}[a.job],
              17, white, .5f);
         ornament(b + 174, y + 327, 138);
-        text(b + 27, y + 362, "망토", 18, pale, 0, bold);
+        text(b + 27, y + 362, view.yangyang ? "날개" : "망토", 18, pale, 0, bold);
         for (int i = 0; i < 5; i++) {
             float xx = b + 102 + i * 50;
             circle(xx, y + 375, 18, dyes[i]);
@@ -683,6 +704,23 @@ struct Interface {
                 mark(obj, 0x5dfaff, 8, true);
             } else
                 mark(lunar::center, 0x5dfaff, 6, true);
+            mark(quay::center, 0x67e8cc, 5, true);
+            mark(land(50.65f, 32), 0x89533c, 4.4f, true);
+            if (g.hero.quest != 8)
+                mark(reed::seal, g.hero.quest > 8 ? 0xffbd57 : 0x72dce1, 4.8f, true);
+            if (full) {
+                auto b = loc(quay::center);
+                line(b.x, b.y - 6, b.x, b.y - 14, ink, 1.6f);
+                rect(b.x - 38, b.y - 34, 76, 21, ink, 218, 4);
+                text(b.x, b.y - 32, "물안개정", 14, pale, .5f, bold);
+                auto watch = loc(land(50.65f, 32));
+                rect(watch.x + 7, watch.y - 3, 83, 21, ink, 218, 4);
+                text(watch.x + 48, watch.y - 1, "동쪽 초소", 14, pale, .5f, bold);
+                auto seal = loc(reed::seal);
+                line(seal.x, seal.y - 6, seal.x, seal.y - 21, ink, 1.6f);
+                rect(seal.x - 42, seal.y - 41, 84, 21, ink, 218, 4);
+                text(seal.x, seal.y - 39, "폭포 인장", 14, g.hero.quest > 8 ? gold : ice, .5f, bold);
+            }
             mark(aerie::dock, 0xffa25e, 7, true);
             if (full) {
                 auto port = loc(aerie::dock);
@@ -2795,6 +2833,12 @@ struct Interface {
     }
     void draw() {
         begin();
+        if (view.fitting) {
+            text(31, h - 40,
+                 "H   전투 연습      Esc   돌아가기      드래그   회전      휠   확대      R   초기화", 15,
+                 0xbcbfc7);
+            return;
+        }
         if (g.trek.active) {
             rangeHud();
             return;

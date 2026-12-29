@@ -6,6 +6,17 @@ target_link_libraries(Starfall PRIVATE MofuraRuntime MofuraRenderer MofuraImGui 
 set_target_properties(Starfall PROPERTIES RUNTIME_OUTPUT_DIRECTORY_RELEASE "${CMAKE_SOURCE_DIR}/..")
 target_link_options(Starfall PRIVATE /DELAYLOAD:mfplat.dll /DELAYLOAD:mfreadwrite.dll)
 
+add_executable(StarfallProfilerSmoke EXCLUDE_FROM_ALL ../Tools/ProfilerSmoke.cpp)
+target_compile_features(StarfallProfilerSmoke PRIVATE cxx_std_20)
+target_compile_options(StarfallProfilerSmoke PRIVATE /utf-8 /EHsc)
+target_compile_definitions(StarfallProfilerSmoke PRIVATE UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN)
+target_link_libraries(StarfallProfilerSmoke PRIVATE MofuraRuntime MofuraRenderer MofuraImGui shell32)
+enable_testing()
+add_test(NAME StarfallProfilerSmoke COMMAND StarfallProfilerSmoke)
+set(STARFALL_SMOKE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../Saved/Validation/ProfilerSmoke")
+file(MAKE_DIRECTORY "${STARFALL_SMOKE_DIR}")
+set_tests_properties(StarfallProfilerSmoke PROPERTIES WORKING_DIRECTORY "${STARFALL_SMOKE_DIR}")
+
 # Bake once per HLSL change, including for the standalone movie workers.
 add_executable(StarfallShaderBake BakeShaders.cpp)
 target_compile_features(StarfallShaderBake PRIVATE cxx_std_20)

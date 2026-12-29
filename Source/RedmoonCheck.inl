@@ -130,7 +130,7 @@ inline void redmoonFrame(Interface &ui, int i) {
         g.hero.p = {7560, 411, -808};
         g.yaw = -.34f;
         g.pitch = .19f;
-        r.light = 1;
+        r.sky.set(1);
         r.hidden = true;
     }
     if (i == 75) {
@@ -149,7 +149,7 @@ inline void redmoonFrame(Interface &ui, int i) {
         g.hero.p = {7063, 242, 195};
         g.yaw = 1.182f;
         g.pitch = .023f;
-        r.light = 0;
+        r.sky.set(0);
         r.hidden = true;
     }
     if (i == 78) {

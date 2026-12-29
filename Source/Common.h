@@ -125,7 +125,23 @@ struct Batch {
     vector<Instance> items;
     unsigned scenery = 0;
 };
+struct PlayerPose {
+    bool active = false, studio = false, preview = false, ride = false, glide = false, airborne = false,
+         running = false;
+    V foot{};
+    float yaw = 0, clock = 0, stride = 0, travel = 0, attack = 0, dodge = 0, hurt = 0, rising = 0, saddle = 0;
+    int combo = 0, job = 0;
+};
+struct CastPose {
+    int id;
+    V foot;
+    float yaw, time, pace, motion, attack, saddle, speech;
+    bool mounted, armed, speaking;
+    V mouth;
+};
 struct Meshes {
+    PlayerPose posed;
+    vector<CastPose> cast;
     vector<Vertex> land;
     unsigned landVersion = 0;
     int landX = 0, landZ = 0;
@@ -176,6 +192,40 @@ struct Meshes {
         readPack("Content/Redmoon.mesh");
         for (auto k : {"moonHall","moonPalace","moonWatch","moonBasalt","moonMesa","moonPalm","moonCactus","moonCoral","moonGate","moonCrown"})
             check(batches.contains(k), "Missing Redmoon mesh");
+        // Only fruit and baskets. The imported kiosk already has a counter at 0.67 m.
+        const auto market = batches.at("market");
+        vector<Vertex> goods;
+        for (unsigned j = market.start; j + 2 < market.start + market.count; j += 3) {
+            if (min({data[j].p.y, data[j + 1].p.y, data[j + 2].p.y}) > .96f &&
+                max({data[j].p.y, data[j + 1].p.y, data[j + 2].p.y}) < 1.59f)
+                goods.insert(goods.end(), data.begin() + j, data.begin() + j + 3);
+        }
+        check(!goods.empty(), "Missing market goods");
+        add("vGoods", goods);
+        readPack("Content/Grove.mesh");
+        for (auto key : {"grvElm",     "grvCrown",  "grvMaple", "grvFir",    "grvCedar", "grvPine",
+                         "grvBamboo",  "grvCane",   "grvHedge", "grvIris",   "grvLily",  "grvSpray",
+                         "grvStars",   "grvPot",    "grvUrn",   "grvWest",   "grvEast",  "grvRail",
+                         "grvLamp",    "grvDrops",  "grvBell",  "grvTrough", "grvShelf", "grvChest",
+                         "grvCounter", "grvBasket", "grvDrum",  "grvCart",   "grvCord"})
+            check(batches.contains(key) && batches.at(key).count > 0, "Incomplete Content/Grove.mesh");
+        readPack("Content/Reed.mesh");
+        for (auto key : {"rdArch", "rdHouse", "rdWatch", "rdStone", "grvSeal", "grvVotive", "grvPole",
+                         "grvEntry", "grvShade", "grvPearl", "grvSilk", "grvBeacon"})
+            check(batches.contains(key) && batches.at(key).count > 0, "Incomplete Content/Reed.mesh");
+        readPack("Content/Quay.mesh");
+        for (auto key : {"qHall", "qDeck", "qStep", "qPost", "qScreen"})
+            check(batches.contains(key) && batches.at(key).count > 0, "Incomplete Content/Quay.mesh");
+        readPack("Content/Vista.mesh");
+        for (auto key : {"vBridge", "vShop",  "vHouse",   "vInn",   "vHall",     "vWatch", "vBeacon",
+                         "vWall",   "vRound", "vLantern", "vKiosk", "vStand",    "vDoor",  "vScreen",
+                         "vKarst",  "vCrag",  "vShelf",   "vTalus", "vPinnacle", "vBluff", "vStone"})
+            check(batches.contains(key) && batches.at(key).count > 0, "Incomplete Content/Vista.mesh");
+        readPack("Content/Gales.mesh");
+        for (auto key : {"gHouse0", "gHouse1", "gHouse2", "gTrim0", "gTrim1", "gTrim2", "gSpire0", "gSpire1",
+                         "gSpire2", "gFar0", "gFar1", "gFar2", "gLamp", "gBanner", "gGate", "gWaystone",
+                         "gOrbit", "gBloom", "gCourt"})
+            check(batches.contains(key), "Missing Wind Range architecture");
         readPack("Content/Highlands.mesh");
         for (auto k : {"windTree","windFir","windSpire","windArc","windCliff","windWheel","windStone","windTower","windRuin","windCache"})
             check(batches.contains(k), "Missing highlands mesh");
@@ -195,6 +245,8 @@ struct Meshes {
         it->second.items.emplace_back(m, c, alpha);
     }
     void start() {
+        posed = {};
+        cast.clear();
         for (auto &[k, b] : batches) {
             b.items.clear();
             b.scenery = 0;

@@ -3,7 +3,9 @@
 #include "EmberCheck.inl"
 #include "VanguardCheck.inl"
 #include "FlotillaCheck.inl"
-constexpr int rangeScreens = 178;
+#include "SkyCheck.inl"
+#include "GalesCheck.inl"
+constexpr int rangeScreens = 233;
 inline void rangeFrame(Interface &ui, int i) {
     auto &g = ui.g;
     auto &r = g.trek;
@@ -68,7 +70,7 @@ inline void rangeFrame(Interface &ui, int i) {
         g.pitch = .22f;
     }
     if (i == 18) {
-        r.light = 1;
+        r.sky.set(1);
         g.hero.p = {1070, 594, -1300};
         g.yaw = -.74f;
         g.pitch = .27f;
@@ -77,7 +79,7 @@ inline void rangeFrame(Interface &ui, int i) {
         r.hidden = true;
     }
     if (i == 19) {
-        r.light = 0;
+        r.sky.set(0);
         r.pause = true;
     }
     if (i == 20) {
@@ -98,6 +100,8 @@ inline void verifyRange(Adventure &g, ostream &report) {
     auto before = json(g.hero);
     auto &r = g.trek;
     g.openRange({});
+    skyClockTest(g, report);
+    verifyCapital(g, report);
     auto &land = g.continent;
     size_t dry = 0;
     float high = 0;
@@ -108,6 +112,11 @@ inline void verifyRange(Adventure &g, ostream &report) {
             high = max(y, high);
         }
     check(dry > 2600000 && high > 1000, "Continental terrain size");
+    for (int k = 0; k < 2; k++) {
+        check(land.ridgeCount[k] > 20 && land.ridgeRise[k] > 10, "Terrain relief missing");
+        report << "PASS · " << continents[k] << " " << land.ridgeCount[k] << " ridges, " << land.ridgeCells[k]
+               << " raised grid points, maximum lift " << land.ridgeRise[k] << " m" << endl;
+    }
     report << land.ruins.size() << " fixed placements" << endl;
     report << "PASS · Wind plate 67.108864 km2, land " << dry * .000016 << " km2, elevation " << high << " m"
            << endl;
@@ -228,6 +237,11 @@ inline void highlandsKeys(int i) {
              {170, ImGuiKey_1},      {172, ImGuiKey_4}, {174, ImGuiKey_Escape}, {176, ImGuiKey_B}}) {
         if (i == frame || i == frame + 1)
             io.AddKeyEvent(k, i == frame);
+    }
+    if (i >= 178 && i <= 185) {
+        if (i >= 182)
+            io.AddKeyEvent(ImGuiMod_Shift, i % 2 == 0);
+        io.AddKeyEvent(ImGuiKey_F10, i % 2 == 0);
     }
     if (i == 24 || i == 30)
         io.AddKeyEvent(ImGuiKey_W, i == 24);

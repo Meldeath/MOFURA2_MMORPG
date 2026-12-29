@@ -31,12 +31,14 @@ void loadPlate(bool east) {
     }
     check(in.peek() == EOF, "Unexpected terrain data");
 }
+#include "VistaRidges.inl"
 void load() {
     if (!cells.empty())
         return;
     cells.resize(grid * columns);
     loadPlate(false);
     loadPlate(true);
+    raiseRidges();
     for (auto &s : sites) {
         s.p = ground(s.p.x, s.p.z);
         check(s.p.y > 0 && nearby(s.p).zone == s.region, "Invalid exploration site");
@@ -69,7 +71,9 @@ void load() {
                 v.zone = uint8_t(n == 0 ? 11 : n == 1 ? 12 : 14);
             }
     }
+    paveCapital();
     buildRuins();
+    capitalQuarter();
     lunarSettlements();
     for (int k = 0; k < 8; ++k) {
         V foot = altar + dir((k + .5f) * tau / 8) * 31.5f;

@@ -34,14 +34,25 @@ void rangeView(float w, float h) {
         }
     }
     boom = (focus - camera).length();
-    float day = r.light == 0 ? .988f : .69f;
-    scene.camera(camera, focus, p, t, day, r.light == 0 ? .7f : 2.6f,
+    const auto lightMix = r.sky.weights();
+    float day = lightMix.x + .47f * lightMix.y + .062f * lightMix.z + .63f * lightMix.w;
+    scene.camera(camera, focus, p, t, day, 0,
                  r.fleet.aboard ? 61.f
                  : r.inCombat() ? 69.f
                  : g.glide      ? 67.f
                                 : 59.f,
                  w, h, 13400);
     scene.transit.w = -33;
+    // Use the same light vector for geometry, sky, skin and the shadow camera.
+    float east = smooth((camera.x - 3540.f) / 1650.f);
+    V moon = mix({-.365f, .305f, .91f}, {1, .335f, .27f}, east).unit();
+    V lamp = (V{-.54f, .77f, .38f} * lightMix.x + V{-.74f, .233f, .61f} * lightMix.y + moon * lightMix.z +
+              V{.69f, .27f, .68f} * lightMix.w)
+                 .unit();
+    scene.sun = {lamp.x, lamp.y, lamp.z, day};
+    scene.cloud = lightMix;
+    scene.feet = {p.x, p.y, p.z, g.grounded && !r.fleet.aboard ? 1.f : 0.f};
+    int lampCount = 0;
     if (r.fleet.aboard) {
         const auto &s = r.fleet;
         scene.transit.w = -34;
@@ -95,33 +106,100 @@ void rangeView(float w, float h) {
         }
         string_view key = object.key;
         float reach = dist(object.p, camera);
-        if ((key == "lamp" || key == "banner") && reach > 330)
+        if ((key == "gLamp" || key == "gBanner") && reach > 330)
             return;
-        if ((key.starts_with("inn") || key == "mill" || key == "tower0") && reach > 860)
+        if (key.starts_with("gHouse") && reach > 860)
             return;
         Mat local = S(object.size) * Y(object.yaw) * T(object.p);
-        if (key.starts_with("inn") || key == "mill" || key == "tower0") {
-            m.draw("block", S({7.03f, 3.7f, 6.3f}) * T({0, -1.7f, 0}) * local);
-            if (key == "mill") {
-                Mat rotor = Z(t * .55f) * T({0, 7.6f, 4.07f}) * local;
-                m.draw("sail", rotor);
-                if (reach < 155) {
-                    m.draw("sailTrim", rotor);
-                    m.draw("millTrim", local);
-                }
-            } else if (key.starts_with("inn") && reach < 124) {
-                m.draw("rearWork", local);
-                m.draw("joinery" + string(1, key.back()), local);
-                V shaft = point({2.34f, 9.91f, -1.73f}, local);
-                for (int k = 0; k < 9; k++) {
-                    float u = fmodf(t * .22f + k / 9.f, 1.f);
-                    m.draw("fxmist", S(.66f + u) * T(shaft + V{u * 2.f, u * 5.6f, 0}), rgb(0xffffff),
-                           .17f * (1 - u));
+        if (key == "gGate") {
+            for (int i = 0; i < 13; i++) {
+                V eye = mix(focus, camera, i / 12.f) - object.p;
+                if (upland::Land::gateBlock(eye, .37f))
+                    return;
+            }
+            if (reach < 112) {
+                for (float x : {-6.02f, 6.02f, -11.6f, 11.6f})
+                    for (float side : {-1.f, 1.f})
+                        m.draw("fxmist",
+                               S(1.61f) * T(point({x, abs(x) > 9 ? 8.64f : 8.09f, side * 1.27f}, local)),
+                               rgb(0xffb36d), .14f + .24f * (1 - day));
+            }
+        }
+        if (key == "moonHall" && int(abs(object.p.x)) % 3 == 1) {
+            if (reach < 830)
+                m.draw("vHall", S(1.28f) * T({0, -.32f, 0}) * local, rgb(0xffceb5));
+            return;
+        }
+        if (key == "gHouse1" || key == "gHouse2") {
+            m.draw(key == "gHouse1" ? "vShop" : "vInn", T({0, -.22f, 0}) * local);
+            return;
+        }
+        if (key.starts_with("gHouse") && reach < 111 * object.size) {
+            m.draw("gTrim" + string(1, key.back()), local);
+            for (float side : {-1.f, 1.f}) {
+                V lamp = point({side * 1.35f, 2.58f, 3.3f}, local);
+                m.draw("fxmist", S(.91f * object.size) * T(lamp), rgb(0xffae5d), .12f + .34f * (1 - day));
+            }
+        }
+        if (key.starts_with("gSpire") && reach > 160 * object.size) {
+            m.draw("gFar" + string(1, key.back()), local);
+            return;
+        }
+        if (key == "gLamp" && reach < 110) {
+            V torch = point({0, 3.12f, 0}, local);
+            float glow = .127f + .46f * (1 - day);
+            m.draw("fxmist", S(1.52f) * T(torch), rgb(0xffbb75), glow);
+            if (lampCount < 8)
+                scene.lights[lampCount++] = {torch.x, torch.y, torch.z, glow};
+        }
+        if (key == "gWaystone") {
+            Mat heart = T({0, 17.55f, 0}) * local;
+            m.draw("gOrbit", Z(.24f * t) * heart);
+            m.draw("gOrbit", S(.856f) * Z(-.19f * t) * Y(.96f + .45f * sin(t * .51f)) * heart);
+            if (reach < 184)
+                m.draw("fxmist", S(4.21f) * heart, rgb(0x5ce9ff), .36f + .12f * sin(t * 2));
+        }
+        if (key == "gBloom") {
+            if (reach > 510)
+                return;
+            if (reach < 55) {
+                float fade = sat((55 - reach) / 17);
+                for (int j = 0; j < 24; j++) {
+                    float u = fmodf(t * (.174f + .023f * sin(j * 7.f)) + .618034f * j, 1.f);
+                    float v = j * 2.39f + u * tau;
+                    V seed = {sin(v) * 2.87f + u * 2.1f, 5.81f * (1 - u) + .13f * cos(v * 3),
+                              cos(v * 1.6f) * 3.17f};
+                    V pos = point(seed, local);
+                    float alpha = fade * sin(pi * u) * sat(((pos - camera).length() - 1) * .55f);
+                    m.draw("fxball", S({.026f, .012f, .063f}) * X(v) * Y(v * 3) * T(pos), rgb(0xffabba),
+                           alpha * .83f);
                 }
             }
         }
-        if (key == "lamp" && reach < 110)
-            m.draw("fxmist", S(1.72f) * T(point({0, 3.16f, 0}, local)), rgb(0xffbb51), .42f);
+        if (key == "gBloom" && reach < 125) {
+            m.draw("grvCrown", S(.67f) * T({0, -.1f, 0}) * local, rgb(0xffa3bf));
+            return;
+        }
+        if (reach < 149 && (key == "windTree" || key == "windFir" || key == "moonPalm")) {
+            if (key == "windFir")
+                m.draw("grvFir", S(1.07f) * T({0, -.21f, 0}) * local,
+                       object.p.y > 552 ? rgb(0xc5dfdf) : rgb(0x5a897c));
+            else if (key == "moonPalm" && landscape.nearby(object.p).zone == 17)
+                m.draw("grvBamboo", S(.62f) * T({0, -.21f, 0}) * local, rgb(0xcbd2ab));
+            else if (key == "windTree") {
+                int kind = int(abs(object.p.x * 1.73f + object.p.z)) % 5;
+                m.draw(kind == 0  ? "grvPine"
+                       : kind < 3 ? "grvMaple"
+                                  : "grvElm",
+                       S(kind == 0  ? .52f
+                         : kind < 3 ? .7f
+                                    : .93f) *
+                           T({0, -.13f, 0}) * local,
+                       kind == 0 ? rgb(0x538578) : mix(object.dye, rgb(0x99bf79), .16f));
+            } else
+                m.draw(key, local, object.dye);
+            return;
+        }
         bool wheel = string_view(object.key) == "windWheel";
         Mat orient = wheel ? Z(t * .055f + object.yaw) * Y(object.yaw) : Y(object.yaw);
         m.draw(object.key, S(object.size) * orient * T(object.p), object.dye);
@@ -158,8 +236,6 @@ void rangeView(float w, float h) {
         if (d > 274 && tree.yaw * .057f > (840 - d) / 660)
             return;
         tree.size *= min(1.f, (840 - d) / 125);
-        if (d < 79 && string_view(tree.key) == "windTree")
-            tree.key = "oak0";
         prop(tree);
     });
     auto noise = upland::Land::randAt;
@@ -180,8 +256,20 @@ void rangeView(float w, float h) {
                 if (n.y < .49f || dist(p, q) > 650)
                     continue;
                 auto z = landscape.nearby(q).zone;
+                if (dist(p, q) < 408 && (i + j) % 3 != 0) {
+                    m.draw(z >= 14 && z < 17 ? "vPinnacle" : "vBluff",
+                           S({s, s * 1.39f, s}) * Y(noise(i, j, 6) * tau) * T(q - V{0, s * .52f, 0}),
+                           rgb(0xffb08c));
+                    continue;
+                }
                 m.draw(z >= 14 && z < 17 ? "moonBasalt" : "moonMesa",
                        S(s * .61f) * Y(noise(i, j, 6) * tau) * T(q - V{0, s * .72f, 0}));
+                continue;
+            }
+            if (dist(p, q) < 510) {
+                m.draw((i + j) % 2 ? "vCrag" : "vKarst",
+                       S({s * 1.27f, s * 1.61f, s}) * Y(noise(i, j, 6) * tau) * T(q - V{0, s * .68f, 0}),
+                       rgb(q.y > 617 ? 0xdbe5ff : 0xd9ebe5));
                 continue;
             }
             m.draw("windCliff",
@@ -209,11 +297,36 @@ void rangeView(float w, float h) {
                            rgb(0xc7c5c0));
                     continue;
                 }
-                bool flower = seed < .12f + .11f * sin(x * .56f + z * .23f);
+                float patch = sin(x * .43f + z * .23f + 2 * sin(z * .21f)) + sin(z * .39f - x * .16f);
+                if (d < 38 && v.path < 78 && seed < .134f + .11f * patch && dist(q, p) > 1.35f) {
+                    float size =
+                        (.78f + .52f * seed) * sat((38 - d) * .18f) * sat((dist(q, p) - 1.35f) * .95f);
+                    m.draw("grassSilver", S(size) * Y(tau * seed) * T(q));
+                }
+                if (seed < .045f && d < 33 && d > 2 && lightMix.x < .98f) {
+                    float u = seed * 2300 + t * (.61f + seed * 6);
+                    float fade = sat((33 - d) * .18f) * sat((d - 2) * .51f) * (1 - lightMix.x);
+                    float pulse = .5f + .5f * sin(2.35f * u);
+                    V at = q + V{.51f * sin(u), .95f + .6f * cos(.63f * u) + .73f * noise(x, z, 312),
+                                 .73f * cos(u)};
+                    V glow = rgb(upland::plate(q) ? 0xff9967 : 0x88fff5);
+                    m.draw("fxmist", S(min(.162f, .024f * d)) * T(at), glow, fade * (.108f + .196f * pulse));
+                    m.draw("fxball", S(.013f + .006f * pulse) * T(at), glow, fade * (.45f + pulse));
+                }
+                bool flower = seed < .16f + .075f * patch;
+                if (flower && d < 29 && seed < .067f && dist(q, p) > 1.2f) {
+                    float size = scale * .75f * smooth((29 - d) / 5);
+                    if (size > .06f)
+                        m.draw(upland::plate(q) ? "grvSpray"
+                               : seed < .035f   ? "grvIris"
+                                                : "grvStars",
+                               S(size) * Y(tau * seed) * T(q));
+                    continue;
+                }
                 int variant = int(noise(x, z, 37) * 3);
                 m.draw(flower ? "flower" + to_string(variant) : "grass" + to_string(variant),
                        S({1, scale, 1}) * Y(tau * seed) * T(q),
-                       flower ? V{1, 1, 1} : rgb(upland::tint[v.zone]) * 1.21f);
+                       flower ? V{1, 1, 1} : rgb(upland::groundTint[v.zone]) * (1.11f + .14f * patch));
             }
     }
     for (int k = 0; k < upland::count; k++) {
@@ -225,9 +338,10 @@ void rangeView(float w, float h) {
         V shade = rgb(done ? 0x76ffdb : upland::marks[s.type]);
         if (s.type < 2) {
             V high = s.p + V{0, s.type ? 11.f : 34.f, 0};
-            if (!done) {
-                line(high, high + V{0, 134, 0}, .76f, shade, .52f);
-                m.draw("fxmist", S(7.f) * T(high), shade, .8f);
+            float signal = k == 10 ? smooth((d - 57) / 49) : 1.f;
+            if (!done && signal > 0) {
+                line(high, high + V{0, 134, 0}, .76f, shade, .52f * signal);
+                m.draw("fxmist", S(7.f) * T(high), shade, .8f * signal);
             }
             if (d < 66)
                 m.draw("fxring", S(s.type ? 4.6f : 9.5f) * T(s.p + V{0, .15f, 0}), shade, .48f);
